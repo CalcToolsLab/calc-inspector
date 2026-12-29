@@ -1,0 +1,1 @@
+Detecta errores, enlaces rotos y fórmulas sospechosas en Calc, agrupados por causa raíz: un clic te lleva a la celda que hay que corregir. Botón al final de la barra Estándar y menú Calc Inspector. Nunca modifica tu documento: señala los problemas y te deja cada corrección, el control de tus datos sigue siendo tuyo.

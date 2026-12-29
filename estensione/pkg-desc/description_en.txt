@@ -1,0 +1,1 @@
+Hunts down errors, broken links and suspicious formulas in Calc, grouped by root cause: one click takes you to the cell to fix. Button at the end of the Standard toolbar and Calc Inspector menu. It never modifies your document: it reports problems and leaves every fix to you, so you stay in control of your data.

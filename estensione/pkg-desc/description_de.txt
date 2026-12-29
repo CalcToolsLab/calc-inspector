@@ -1,0 +1,1 @@
+Spürt Fehler, defekte Verknüpfungen und verdächtige Formeln in Calc auf, nach Grundursache gruppiert: Ein Klick führt zur zu korrigierenden Zelle. Schaltfläche am Ende der Standard-Symbolleiste und Menü Calc Inspector. Ändert Ihr Dokument niemals: Es meldet die Probleme und überlässt Ihnen jede Korrektur, die Kontrolle über Ihre Daten bleibt bei Ihnen.

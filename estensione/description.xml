@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<description xmlns="http://openoffice.org/extensions/description/2006"
+             xmlns:d="http://openoffice.org/extensions/description/2006"
+             xmlns:dep="http://libreoffice.org/extensions/description/2011"
+             xmlns:xlink="http://www.w3.org/1999/xlink">
+ <identifier value="org.matteorossi.calc-inspector"/>
+ <version value="0.13.0"/>
+ <display-name>
+  <name lang="it">Calc Inspector</name>
+  <name lang="en">Calc Inspector</name>
+  <name lang="fr">Calc Inspector</name>
+  <name lang="es">Calc Inspector</name>
+  <name lang="de">Calc Inspector</name>
+  <name>Calc Inspector</name>
+ </display-name>
+ <icon>
+  <default xlink:href="images/icon.png"/>
+ </icon>
+ <publisher>
+  <name lang="it">Matteo Rossi</name>
+  <name lang="en">Matteo Rossi</name>
+  <name lang="fr">Matteo Rossi</name>
+  <name lang="es">Matteo Rossi</name>
+  <name lang="de">Matteo Rossi</name>
+  <name>Matteo Rossi</name>
+ </publisher>
+ <extension-description>
+  <src lang="it" xlink:href="pkg-desc/description_it.txt"/>
+  <src lang="en" xlink:href="pkg-desc/description_en.txt"/>
+  <src lang="fr" xlink:href="pkg-desc/description_fr.txt"/>
+  <src lang="es" xlink:href="pkg-desc/description_es.txt"/>
+  <src lang="de" xlink:href="pkg-desc/description_de.txt"/>
+ </extension-description>
+ <update-information>
+  <src xlink:href="https://raw.githubusercontent.com/CalcToolsLab/calc-inspector/main/update.xml"/>
+ </update-information>
+ <registration>
+  <simple-license accept-by="admin" suppress-on-update="true">
+   <license-text lang="en" xlink:href="LICENSE"/>
+  </simple-license>
+ </registration>
+ <dependencies>
+  <dep:LibreOffice-minimal-version value="7.0" d:name="LibreOffice 7.0"/>
+ </dependencies>
+</description>

@@ -1,0 +1,1 @@
+Individua errori, collegamenti rotti e formule sospette in Calc e li raggruppa per causa radice: un clic e sei sulla cella da correggere. Pulsante in fondo alla barra Standard e menu Calc Inspector. Analizza senza mai modificare il documento: segnala i problemi e lascia a te ogni correzione, il controllo sui tuoi dati resta tuo.

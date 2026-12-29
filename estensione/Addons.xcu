@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<oor:component-data oor:name="Addons" oor:package="org.openoffice.Office"
+                    xmlns:oor="http://openoffice.org/2001/registry"
+                    xmlns:xs="http://www.w3.org/2001/XMLSchema">
+ <node oor:name="AddonUI">
+  <node oor:name="OfficeMenuBar">
+   <node oor:name="org.matteorossi.calcinspector.menu" oor:op="replace">
+    <prop oor:name="Title" oor:type="xs:string">
+     <value xml:lang="it">Calc Inspector</value>
+     <value>Calc Inspector</value>
+     <value xml:lang="en">Calc Inspector</value>
+     <value xml:lang="fr">Calc Inspector</value>
+     <value xml:lang="es">Calc Inspector</value>
+     <value xml:lang="de">Calc Inspector</value>
+    </prop>
+    <prop oor:name="Context" oor:type="xs:string">
+     <value>com.sun.star.sheet.SpreadsheetDocument</value>
+    </prop>
+    <node oor:name="Submenu">
+     <node oor:name="analizza" oor:op="replace">
+      <prop oor:name="URL" oor:type="xs:string">
+       <value>org.matteorossi.calcinspector:Analyze</value>
+      </prop>
+      <prop oor:name="Title" oor:type="xs:string">
+       <value xml:lang="it">Analizza problemi…</value>
+       <value>Analyze problems…</value>
+       <value xml:lang="en">Analyze problems…</value>
+       <value xml:lang="fr">Analyser les problèmes…</value>
+       <value xml:lang="es">Analizar problemas…</value>
+       <value xml:lang="de">Probleme analysieren…</value>
+      </prop>
+     </node>
+     <node oor:name="guida" oor:op="replace">
+      <prop oor:name="URL" oor:type="xs:string">
+       <value>org.matteorossi.calcinspector:Welcome</value>
+      </prop>
+      <prop oor:name="Title" oor:type="xs:string">
+       <value xml:lang="it">Guida rapida…</value>
+       <value>Quick guide…</value>
+       <value xml:lang="en">Quick guide…</value>
+       <value xml:lang="fr">Guide rapide…</value>
+       <value xml:lang="es">Guía rápida…</value>
+       <value xml:lang="de">Kurzanleitung…</value>
+      </prop>
+     </node>
+    </node>
+   </node>
+  </node>
+
+  <node oor:name="OfficeNotebookBar">
+   <node oor:name="*.OfficeNotebookBar" oor:op="replace">
+    <node oor:name="calcinspector" oor:op="replace">
+     <prop oor:name="URL" oor:type="xs:string">
+      <value>org.matteorossi.calcinspector:Analyze</value>
+     </prop>
+     <prop oor:name="Title" oor:type="xs:string">
+      <value xml:lang="it">Inspector</value>
+      <value>Inspector</value>
+      <value xml:lang="en">Inspector</value>
+      <value xml:lang="fr">Inspector</value>
+      <value xml:lang="es">Inspector</value>
+      <value xml:lang="de">Inspector</value>
+     </prop>
+     <prop oor:name="Target" oor:type="xs:string">
+      <value>_self</value>
+     </prop>
+     <prop oor:name="Context" oor:type="xs:string">
+      <value>com.sun.star.sheet.SpreadsheetDocument</value>
+     </prop>
+     <prop oor:name="Width" oor:type="xs:long">
+      <value>80</value>
+     </prop>
+     <prop oor:name="Style" oor:type="xs:string">
+      <value>Icon</value>
+     </prop>
+    </node>
+   </node>
+  </node>
+
+  <node oor:name="OfficeToolbarMerging">
+   <node oor:name="org.matteorossi.calcinspector.ToolbarMergeInstructionSet" oor:op="replace">
+    <node oor:name="MergeAnalizzaToStandardbar" oor:op="replace">
+     <prop oor:name="MergeToolBar" oor:type="xs:string">
+      <value>standardbar</value>
+     </prop>
+     <prop oor:name="MergePoint" oor:type="xs:string">
+      <value>uno:CalcInspectorEndOfToolbar</value>
+     </prop>
+     <prop oor:name="MergeCommand" oor:type="xs:string">
+      <value>AddAfter</value>
+     </prop>
+     <prop oor:name="MergeFallback" oor:type="xs:string">
+      <value>AddLast</value>
+     </prop>
+     <prop oor:name="MergeContext" oor:type="xs:string">
+      <value>com.sun.star.sheet.SpreadsheetDocument</value>
+     </prop>
+     <node oor:name="ToolBarItems">
+      <node oor:name="analizza" oor:op="replace">
+       <prop oor:name="URL" oor:type="xs:string">
+        <value>org.matteorossi.calcinspector:Analyze</value>
+       </prop>
+       <prop oor:name="Title" oor:type="xs:string">
+        <value xml:lang="it">Analizza problemi</value>
+        <value>Analyze problems</value>
+        <value xml:lang="en">Analyze problems</value>
+        <value xml:lang="fr">Analyser les problèmes</value>
+        <value xml:lang="es">Analizar problemas</value>
+        <value xml:lang="de">Probleme analysieren</value>
+       </prop>
+       <prop oor:name="Target" oor:type="xs:string">
+        <value>_self</value>
+       </prop>
+       <prop oor:name="Context" oor:type="xs:string">
+        <value>com.sun.star.sheet.SpreadsheetDocument</value>
+       </prop>
+      </node>
+     </node>
+    </node>
+   </node>
+  </node>
+
+  <node oor:name="Images">
+   <node oor:name="org.matteorossi.calcinspector.analyze.images" oor:op="replace">
+    <prop oor:name="URL" oor:type="xs:string">
+     <value>org.matteorossi.calcinspector:Analyze</value>
+    </prop>
+    <node oor:name="UserDefinedImages">
+     <prop oor:name="ImageSmallURL" oor:type="xs:string">
+      <value>%origin%/images/icon16.png</value>
+     </prop>
+     <prop oor:name="ImageBigURL" oor:type="xs:string">
+      <value>%origin%/images/icon26.png</value>
+     </prop>
+    </node>
+   </node>
+  </node>
+ </node>
+</oor:component-data>

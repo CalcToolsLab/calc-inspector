@@ -1,0 +1,1 @@
+Déniche erreurs, liens brisés et formules suspectes dans Calc, regroupés par cause racine : un clic vous mène à la cellule à corriger. Bouton à la fin de la barre Standard et menu Calc Inspector. N’altère jamais votre document : elle signale les problèmes et vous laisse chaque correction, vous gardez le contrôle de vos données.
