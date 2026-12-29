@@ -1,14 +1,15 @@
-"""Traduzioni dell'interfaccia e dei messaggi di Calc Inspector.
+"""Translations of Calc Inspector's interface and messages.
 
-Italiano, francese, spagnolo o tedesco se la lingua dell'interfaccia
-di LibreOffice e' una di queste, inglese altrimenti. Per aggiungere una lingua basta aggiungere un
-dizionario in STRINGS con le stesse chiavi: il resto del codice usa
-sempre tr(lang, chiave, **parametri) e non contiene stringhe visibili.
+Italian, French, Spanish or German if the LibreOffice interface
+language is one of these, English otherwise. To add a language,
+just add a dictionary in STRINGS with the same keys: the rest of
+the code always uses tr(lang, key, **parameters) and contains no
+visible strings.
 """
 
 STRINGS = {
     "it": {
-        # --- interfaccia (calc_inspector.py) ---
+        # --- interface (calc_inspector.py) ---
         "app_name": "Calc Inspector",
         "dialog_title": "Calc Inspector — errori e sospetti per causa radice",
         "analyzing": "Analisi in corso…",
@@ -39,7 +40,7 @@ STRINGS = {
         "exported_rows": "Esportate {n} righe in:\n{url}",
         "open_calc_first": "Apri prima un documento Calc.",
         "error_title": "Calc Inspector — errore",
-        # --- esportazione .ods ---
+        # --- .ods export ---
         "export_headers": ("Categoria", "Ruolo", "Cella", "Valore",
                            "Formula", "Tipo", "Dettaglio", "Causa radice",
                            "Passi", "Celle a valle"),
@@ -49,7 +50,7 @@ STRINGS = {
         "role_cause": "Causa",
         "role_cause_cycle": "Causa (ciclo)",
         "role_propagated": "Propagato",
-        # --- report raggruppato ---
+        # --- grouped report ---
         "errors_by_cause": "ERRORI PER CAUSA: {errors} celle in errore, "
                            "{roots} cause radice",
         "cause": "CAUSA",
@@ -64,7 +65,7 @@ STRINGS = {
                       "distinti, {roots} cause radice di errore. "
                       "Dipendenze sintattiche; {indirect} non tracciabile.",
         "downstream_suffix": "  [a valle: {n} celle: {shown}{more}]",
-        # --- tipi e dettagli dei controlli (inspector_core.py) ---
+        # --- check kinds and details (inspector_core.py) ---
         "kind_error_value": "valore di errore",
         "circular_ref": "riferimento circolare",
         "formula_label": "formula",
@@ -1095,19 +1096,19 @@ STRINGS = {
     },
 }
 
-# Codici di gravita' interni (non tradotti nel codice) -> chiave etichetta.
+# Internal severity codes (not translated in code) -> label key.
 CAT_KEYS = {"ERRORE": "cat_error", "SOSPETTO": "cat_suspect",
             "INFO": "cat_info", "COLLEGAMENTO": "cat_error",
             "PRESTAZIONI": "cat_perf"}
 
 
 def normalize_lang(locale):
-    """Locale UI ('it-IT', 'en_US', ...) -> lingua supportata.
+    """UI locale ('it-IT', 'en_US', ...) -> supported language.
 
-    Italiano/francese/spagnolo/tedesco se la locale e' una di queste,
-    inglese per ogni altra locale rilevata. Se la locale non e'
-    rilevabile (None/vuota) si usa l'italiano, lingua dell'utente
-    attuale dell'estensione.
+    Italian/French/Spanish/German if the locale is one of these,
+    English for every other detected locale. If the locale cannot
+    be detected (None/empty), Italian is used, the language of
+    the extension's current user.
     """
     if not locale:
         return "it"
@@ -1118,7 +1119,7 @@ def normalize_lang(locale):
 
 
 def tr(lang, key, **params):
-    """Stringa tradotta; ripiega su inglese, poi sulla chiave stessa."""
+    """Translated string; falls back to English, then to the key itself."""
     text = STRINGS.get(lang, {}).get(key)
     if text is None:
         text = STRINGS["en"].get(key, key)
@@ -1128,5 +1129,5 @@ def tr(lang, key, **params):
 
 
 def cat_label(lang, cat):
-    """Etichetta visibile di un codice di gravita' interno."""
+    """Visible label of an internal severity code."""
     return tr(lang, CAT_KEYS.get(cat, "cat_info"))

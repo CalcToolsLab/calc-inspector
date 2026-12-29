@@ -1,10 +1,9 @@
-"""Componente UNO 'Calc Inspector': menu -> finestra con problemi raggruppati.
+"""UNO component 'Calc Inspector': menu -> window with grouped problems.
 
-Sola lettura: estrae le celle dal documento vivo, le passa al nucleo
-puro (inspector_core) e mostra le righe in una finestra non modale con
-filtri per gravita', salto alla cella con un clic sulla riga (la
-finestra resta aperta per passare al problema successivo) ed
-esportazione .ods.
+Read-only: it extracts cells from the live document, passes them to the
+pure core (inspector_core) and shows the rows in a non-modal window with
+severity filters, click a row to jump to the cell (the window stays
+open to move on to the next problem) and .ods export.
 """
 import os
 import re
@@ -32,15 +31,15 @@ IMPL_NAME = "org.matteorossi.CalcInspector.ProtocolHandler"
 SERVICE = "com.sun.star.frame.ProtocolHandler"
 PROTOCOL = "org.matteorossi.calcinspector:"
 
-_open_dialogs = []  # riferimenti vivi: senza, la finestra verrebbe chiusa dal GC
-_welcome = None  # riferimento vivo alla finestra di benvenuto
+_open_dialogs = []  # live references: without them the window would be closed by the GC
+_welcome = None  # live reference to the welcome window
 
 
 def _locale_string(value):
-    """Valore di configurazione locale -> 'it-IT' o None.
+    """Locale config value -> 'it-IT' or None.
 
-    Puo' essere una stringa oppure una struct com.sun.star.lang.Locale
-    con campi Language/Country.
+    It can be a string or a com.sun.star.lang.Locale struct
+    with Language/Country fields.
     """
     if not value:
         return None
@@ -54,12 +53,12 @@ def _locale_string(value):
 
 
 def _ui_lang(ctx):
-    """Lingua dell'interfaccia di LibreOffice: 'it' o 'en'.
+    """LibreOffice interface language: 'it' or 'en'.
 
-    Legge la configurazione UNO: prima ooLocale (lingua UI scelta in
-    Strumenti > Opzioni > Impostazioni lingua), poi UILocale. Se la
-    locale rilevata non e' italiana si usa l'inglese; se il
-    rilevamento fallisce del tutto si resta in italiano.
+    Reads the UNO configuration: first ooLocale (UI language chosen in
+    Tools > Options > Language Settings), then UILocale. If the
+    detected locale is not Italian, English is used; if detection
+    fails altogether, Italian is kept.
     """
     smgr = ctx.ServiceManager
     try:
@@ -83,7 +82,7 @@ def _ui_lang(ctx):
 
 
 def _positions(sheet, flags):
-    """Posizioni (riga, colonna) delle celle con i CellFlags richiesti."""
+    """Positions (row, column) of cells with the requested CellFlags."""
     out = set()
     for addr in sheet.queryContentCells(flags).RangeAddresses:
         for r in range(addr.StartRow, addr.EndRow + 1):
@@ -102,12 +101,12 @@ def extract(doc, only_sheet=None, progress=None):
 
 
 def _extract_gen(doc, only_sheet=None, progress=None):
-    """Documento Calc vivo -> strutture del nucleo puro.
+    """Live Calc document -> pure-core structures.
 
-    Il tipo di cella si ricava da queryContentCells (FORMULA=16,
-    STRING=4), non da cell.Type: nella prova sul campo il confronto con
-    l'enum non riconosceva formule e testi, e l'analisi perdeva
-    raggruppamento e sospetti.
+    Cell type comes from queryContentCells (FORMULA=16,
+    STRING=4), not from cell.Type: in field testing the comparison
+    with the enum did not recognise formulas and texts, and the
+    analysis lost grouping and suspects.
     """
     cells, hidden = {}, set()
     extra = {"named_local": {}, "hidden_rows": {}, "hidden_cols": {},
@@ -207,8 +206,8 @@ def _extract_gen(doc, only_sheet=None, progress=None):
             pass
         formula_pos = _positions(sheet, 16)
         text_pos = _positions(sheet, 4)
-        # formule in blocco per intervallo (getFormulaArray), con
-        # fallback per-cella se il blocco non risponde
+        # formulas in bulk per range (getFormulaArray), with
+        # per-cell fallback if the bulk read does not respond
         bulk_formulas = {}
         try:
             for addr in sheet.queryContentCells(16).RangeAddresses:
@@ -230,10 +229,10 @@ def _extract_gen(doc, only_sheet=None, progress=None):
             except Exception:
                 protected = False
         fmt_cache = {}
-        # intervalli con formattazione: servono per le celle
-        # invisibili (senza formattazione una cella non puo' esserlo,
-        # si risparmia una chiamata UNO per ogni cella di testo) e
-        # poi per formattazione oltre/vicino ai dati.
+        # formatted ranges: needed for invisible cells
+        # (without formatting a cell cannot be invisible,
+        # saving one UNO call per text cell) and
+        # then for formatting beyond/near the data.
         try:
             franges = [(a.StartRow, a.StartColumn, a.EndRow,
                         a.EndColumn)
@@ -277,7 +276,7 @@ def _extract_gen(doc, only_sheet=None, progress=None):
             if c > max_c:
                 max_c = c
             cell = sheet.getCellByPosition(c, r)
-            # una sola chiamata UNO per le proprieta' di base
+            # a single UNO call for the basic properties
             try:
                 (text, value, error, merged, validation,
                  num_fmt) = cell.getPropertyValues(
@@ -298,8 +297,8 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                 except Exception:
                     num_fmt = None
             if not error and (r, c) in formula_pos:
-                # getPropertyValues puo' restituire Error=None anche
-                # per celle in errore: rileggi la proprieta' singola
+                # getPropertyValues can return Error=None even
+                # for error cells: re-read the single property
                 try:
                     error = cell.Error or 0
                 except Exception:
@@ -354,8 +353,8 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                 "merged": bool(merged),
             }
             cells[(name, r, c)] = info
-            # sbloccate e invisibili nello stesso passaggio (prima era
-            # un secondo giro completo su tutte le celle)
+            # unlocked and invisible in the same pass (previously
+            # a second full pass over all cells)
             if protected:
                 try:
                     locked = bool(cell.CellProtection.IsLocked)
@@ -408,7 +407,7 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                     extra["invisible"].append(
                         ((name, r, c), reason, (text or "")[:40], fmt))
         if min_r is not None:
-            # righe/colonne nascoste: un solo passaggio (prima due)
+            # hidden rows/columns: a single pass (previously two)
             try:
                 hidden_rows, hidden_cols = set(), set()
                 mr = fr = mc = fc = 0
@@ -441,9 +440,9 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                     extra["hidden_inventory"][name] = (mr, fr, mc, fc, first)
             except Exception:
                 pass
-            # formattazione oltre/vicino ai dati: aritmetica sugli
-            # intervalli, senza espandere milioni di posizioni quando
-            # intere colonne sono formattate
+            # formatting beyond/near the data: range arithmetic,
+            # without expanding millions of positions when
+            # whole columns are formatted
             try:
                 area = fmt_area
                 if area <= 2000000:
@@ -497,8 +496,8 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                             empty_n, (name, er, ec))
             except Exception:
                 pass
-        # input vuoti sbloccati dentro l'area usata (foglio protetto):
-        # scansione limitata per non appesantire file enormi.
+        # empty unlocked inputs inside the used area (protected sheet):
+        # scan limited so huge files stay light.
         if protected and min_r is not None:
             try:
                 if (max_r - min_r + 1) * (max_c - min_c + 1) <= 200000:
@@ -529,9 +528,9 @@ def _extract_gen(doc, only_sheet=None, progress=None):
 
 
 class _Listener(unohelper.Base, XActionListener):
-    """Un listener per pulsante, con comando fisso: nella prova sul
-    campo il pulsante Chiudi non chiudeva, quindi non ci si affida
-    all'ActionCommand dell'evento."""
+    """One listener per button, with a fixed command: in field
+    testing the Close button did not close, so the event's
+        ActionCommand is not relied upon."""
 
     def __init__(self, handler, command):
         self.handler = handler
@@ -545,8 +544,8 @@ class _Listener(unohelper.Base, XActionListener):
 
 
 class _GridSelection(unohelper.Base, XGridSelectionListener):
-    """Appena la selezione cade oltre la prima colonna, riportala
-    subito a sinistra: niente centratura visibile."""
+    """As soon as the selection lands beyond the first column, bring
+        it straight back to the left: no visible centring."""
 
     def __init__(self, handler):
         self.handler = handler
@@ -582,14 +581,14 @@ class _MouseListener(unohelper.Base, XMouseListener,
         press = getattr(self, "_press", None)
         if press and (abs(event.X - press[0]) > 5 or
                       abs(event.Y - press[1]) > 5):
-            return  # trascinamento (barra/colonna), non un clic
-        # clic singolo su una riga con cella: salta subito alla cella.
-        # Al rilascio la selezione e' gia' aggiornata; i clic sulla
-        # barra di scorrimento (ultimi ~20 pixel) non contano.
+            return  # drag (scrollbar/column), not a click
+        # single click on a row with a cell: jump straight to the cell.
+        # On release the selection is already updated; clicks on the
+        # scrollbar (last ~20 pixels) do not count.
         if event.ClickCount != 1:
             return
         if getattr(self.handler, "grid", None):
-            # niente salto se il clic e' sulle barre di scorrimento
+            # no jump if the click is on the scrollbars
             try:
                 size = self.handler.grid.PosSize
                 if event.Y < 28 or event.Y > size.Height - 22 or \
@@ -647,7 +646,7 @@ class _CategoryListener(unohelper.Base, XItemListener):
 
 
 class _TopListener(unohelper.Base, XTopWindowListener):
-    """La X della finestra non modale: chiude e libera il riferimento."""
+    """The non-modal window's X: closes and releases the reference."""
 
     def __init__(self, handler):
         self.handler = handler
@@ -713,22 +712,22 @@ _ui_pump_ref = []
 
 
 class _UiPump(unohelper.Base, XCallback):
-    """Drena la coda UI sul thread principale.
+    """Drain the UI queue on the main thread.
 
-    AsyncCallback.addCallback da thread non-main e' un no-op in
-    LibreOffice: il pump viene avviato dal thread principale e si
-    riposta da solo finche' l'analisi e' in corso. Il thread di
-    lavoro mette solo oggetti Python in coda, mai chiamate AWT.
+    AsyncCallback.addCallback from a non-main thread is a no-op in
+    LibreOffice: the pump is started from the main thread and
+    reposts itself while the analysis runs. The worker thread
+    only puts Python objects on the queue, never AWT calls.
     """
 
     def __init__(self, ctx, owner):
         self.ctx, self.owner = ctx, owner
 
     def notify(self, data):
-        # Budget per giro: mai monopolizzare il thread principale,
-        # altrimenti repaint e input restano in coda e la finestra
-        # compare bianca. A coda vuota si attende prima di ripostare:
-        # il ripostaggio immediato in loop continuo affama il disegno.
+        # Budget per round: never monopolise the main thread,
+        # otherwise repaint and input stay queued and the window
+        # shows blank. When the queue is empty, wait before reposting:
+        # immediate reposting in a tight loop starves drawing.
         try:
             deadline = time.monotonic() + 0.025
             worked = False
@@ -771,11 +770,11 @@ def _start_ui_pump(ctx, owner):
 
 
 class _Progress:
-    """Finestra di avanzamento non modale, aggiornata dal thread di
-    lavoro (come la scivolata: le chiamate AWT da thread separato
-    funzionano finche' il thread principale e' libero nell'event
-    loop). Compare solo se l'analisi dura piu' di ~0,7 s: sui file
-    piccoli niente sfarfallio.
+    """Non-modal progress window, updated from the worker
+    thread (like the slide-in: AWT calls from a separate thread
+    work as long as the main thread is free in the event
+    loop). It only appears if the analysis takes more than ~0.7 s:
+    on small files, no flicker.
     """
 
     def __init__(self, ctx, lang):
@@ -861,18 +860,18 @@ class _Progress:
             _ui_queue.put(show)
 
     def update(self, fraction, phase_key, done=None, total=None):
-        """fraction 0..1; solleva _Cancelled se l'utente annulla."""
+        """fraction 0..1; raises _Cancelled if the user cancels."""
         if self.cancelled:
             raise _Cancelled()
         now = time.time()
         if now - self._last < 0.15 and fraction < 1.0:
             return
         self._last = now
-        # Pausa breve nel thread di lavoro: extract() fa chiamate UNO
-        # continue che tengono il SolarMutex; senza cedimenti il
-        # thread principale non riesce a ridisegnare finestra e barra
-        # (finestra bianca). ~15 ms ogni ~150 ms costano ~10% di tempo
-        # ma tengono l'interfaccia viva.
+        # Short pause in the worker thread: extract() makes continuous
+        # UNO calls that hold the SolarMutex; without yielding, the
+        # main thread cannot redraw window and progress bar
+        # (blank window). ~15 ms every ~150 ms costs ~10% of the time
+        # but keeps the interface alive.
         import threading as _th
         if _th.current_thread() is not _th.main_thread():
             time.sleep(0.015)
@@ -971,7 +970,7 @@ class _Dialog:
         add("FixedText", "lblSintesi", 8, 36, 304, 16,
             Label=tr(lang, "analyzing"),
             FontHeight=10, FontWeight=150, TextColor=0x1F3864)
-        # schede: Tutte / Errori / Sospetti / Info / Prestazioni
+        # tabs: All / Errors / Suspects / Info / Performance
         add("Button", "btnTabTutte", 8, 54, 52, 16,
             Label=tr(lang, "all_tab"))
         add("Button", "btnTabErrori", 60, 54, 62, 16,
@@ -1008,12 +1007,12 @@ class _Dialog:
 
         self.dialog = smgr.createInstanceWithContext(
             "com.sun.star.awt.UnoControlDialog", ctx)
-        model.PositionX, model.PositionY = -3000, -3000  # niente flash
+        model.PositionX, model.PositionY = -3000, -3000  # no flash
         self.dialog.setModel(model)
         toolkit = smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", ctx)
         self.dialog.createPeer(toolkit, None)
         self.dialog.setPosSize(-3000, -3000, 0, 0, 3)
-        self.dialog.setVisible(False)  # nasce nascosta, show() la centra
+        self.dialog.setVisible(False)  # born hidden, show() centres it
         self._make_grid(ctx)
         self.listeners = []
         for name, command in (("btnAggiorna", "refresh"),
@@ -1044,7 +1043,7 @@ class _Dialog:
             self.dialog.addTopWindowListener(self.top_listener)
         except Exception:
             pass
-        self.placement = "center"  # poi "right" dopo il primo salto
+        self.placement = "center"  # then "right" after the first jump
         self.tab = "TUTTE"
         self._update_vista()
         self.window_listener = _WindowListener(self)
@@ -1052,15 +1051,15 @@ class _Dialog:
             self.dialog.addWindowListener(self.window_listener)
         except Exception:
             pass
-        # NON avviare qui l'analisi: il worker partirebbe prima che
-        # show() renda visibile la finestra, e le chiamate UNO di
-        # extract() saturerebbero il SolarMutex impedendo al thread
-        # principale di disegnarla (finestra bianca su file grandi).
-        # La prima analisi parte da show(), subito dopo setVisible.
+        # Do NOT start the analysis here: the worker would start before
+        # show() makes the window visible, and extract()'s UNO calls
+        # would saturate the SolarMutex, preventing the main
+        # thread from drawing it (blank window on large files).
+        # The first analysis starts from show(), right after setVisible.
         self._needs_first_refresh = True
 
     def layout(self, width, height):
-        """Adatta elenco e pulsanti alla dimensione corrente (pixel)."""
+        """Fit list and buttons to the current size (pixels)."""
         try:
             lst = self.dialog.getControl("lst")
             margin = lst.PosSize.X
@@ -1083,7 +1082,7 @@ class _Dialog:
                 ctrl.setPosSize(ctrl.PosSize.X, ctrl.PosSize.Y,
                                 max(120, width - 2 * margin),
                                 ctrl.PosSize.Height, 15)
-            # pulsanti in fila senza sovrapposizioni, anche da stretta
+            # buttons in a row without overlaps, even when narrow
             names = ("btnAggiorna", "btnFogli", "btnEsporta",
                      "btnMeno", "btnPiu", "btnChiudi")
             if not hasattr(self, "_btn_widths"):
@@ -1093,7 +1092,7 @@ class _Dialog:
             gap = margin // 2
             total = sum(widths) + gap * (len(names) - 1)
             avail = width - 2 * margin
-            if total > avail:  # restringi proporzionalmente
+            if total > avail:  # shrink proportionally
                 scale = avail / total
                 widths = [max(28, int(w * scale)) for w in widths]
             tabs = ("btnTabTutte", "btnTabErrori", "btnTabSospetti",
@@ -1124,7 +1123,7 @@ class _Dialog:
             pass
 
     def _make_grid(self, ctx):
-        """TEST griglia: sostituisce visivamente la lista."""
+        """Grid TEST: visually replaces the list."""
         try:
             smgr = ctx.ServiceManager
             grid = smgr.createInstanceWithContext(
@@ -1142,8 +1141,8 @@ class _Dialog:
                 col = cols.createColumn()
                 col.Title = title
                 col.ColumnWidth = width
-                # ridimensionabile a mano, ma Flexibility 0: la griglia
-                # non deve ridistribuire le larghezze da sola
+                # manually resizable, but Flexibility 0: the grid
+                # must not redistribute column widths by itself
                 try:
                     col.Resizeable = True
                     col.Flexibility = 0
@@ -1202,7 +1201,7 @@ class _Dialog:
                     "[CAUSA CICLO] ", "").replace("[CAUSA] ", "").replace(
                     "[CAUSA CICLO] ", "").replace("[CAUSA] ", "")
                 if not rest:
-                    # righe errore: "[CAUSA] Foglio!B2 #RIF! =formula"
+                    # error rows: "[CAUSE] Sheet!B2 #REF! =formula"
                     clean = where.replace("[CAUSA CICLO] ", "").replace(
                         "[CAUSA] ", "").strip()
                     where = clean
@@ -1217,10 +1216,10 @@ class _Dialog:
 
 
     def _work_area(self):
-        """Area utile dello schermo (x, y, larghezza, altezza).
+        """Usable screen area (x, y, width, height).
 
-        Prova l'area di lavoro del toolkit; in mancanza usa la
-        finestra di Calc come riferimento.
+            Tries the toolkit work area; failing that, uses the
+            Calc window as reference.
         """
         try:
             toolkit = self.ctx.ServiceManager.createInstanceWithContext(
@@ -1234,7 +1233,7 @@ class _Dialog:
         return frame.X, frame.Y, frame.Width, frame.Height
 
     def _place(self, x, y, width, height):
-        """Posiziona la finestra tenendola dentro l'area utile."""
+        """Position the window keeping it inside the usable area."""
         try:
             ax, ay, aw, ah = self._work_area()
             x = min(max(x, ax), max(ax, ax + aw - width))
@@ -1248,8 +1247,8 @@ class _Dialog:
         width = max(420, int(size.Width * factor))
         height = max(320, int(size.Height * factor))
         if self.placement == "right":
-            # Bordo destro ancorato (mai fuori schermo): la finestra
-            # cresce verso sinistra, centro verticale invariato.
+            # Right edge anchored (never off-screen): the window
+            # grows to the left, vertical centre unchanged.
             try:
                 ax, ay, aw, ah = self._work_area()
                 right = min(size.X + size.Width, ax + aw - 8)
@@ -1258,15 +1257,15 @@ class _Dialog:
             x = right - width
             y = size.Y + (size.Height - height) // 2
         else:
-            # Espansione simmetrica intorno al centro attuale.
+            # Symmetric expansion around the current centre.
             x = size.X + (size.Width - width) // 2
             y = size.Y + (size.Height - height) // 2
         self._place(x, y, width, height)
         self.layout(width, height)
 
     def move_right(self):
-        """Dopo il salto alla cella: bordo destro dentro lo schermo,
-        con scorrimento fluido invece del salto secco."""
+        """After jumping to the cell: right edge inside the screen,
+                with smooth scrolling instead of a hard jump."""
         self.placement = "right"
         try:
             size = self.dialog.PosSize
@@ -1279,7 +1278,7 @@ class _Dialog:
             steps = 14
             for i in range(1, steps + 1):
                 k = i / steps
-                ease = 1 - (1 - k) ** 3  # parte veloce, arriva dolce
+                ease = 1 - (1 - k) ** 3  # fast start, gentle arrival
                 self._place(int(size.X + dx * ease), size.Y,
                             size.Width, size.Height)
                 time.sleep(0.011)
@@ -1287,19 +1286,19 @@ class _Dialog:
             pass
 
     def show(self):
-        # Niente scivolata, niente timer: la finestra nasce gia'
-        # centrata e composta, poi l'analisi parte subito.
-        # In 0.12.10 l'avvio era affidato a un timer che, dopo
-        # 0,9 s, metteva la richiesta in coda UI; ma il pump si
-        # spegneva appena finita la scivolata (0,75 s) con coda
-        # vuota e _busy ancora False, cosi' la richiesta restava
-        # in coda senza nessuno a eseguirla: finestra composta
-        # al centro e analisi mai partita.
-        # Ora refresh() viene chiamato direttamente sul thread
-        # principale dopo setVisible: imposta _busy e avvia il
-        # pump, quindi il pump resta vivo finche' serve.
-        # L'estrazione gira a blocchi via coda UI, cedendo
-        # all'event loop: la finestra si disegna comunque.
+        # No slide-in, no timer: the window is born already
+        # centred and composed, then the analysis starts at once.
+        # In 0.12.10 startup relied on a timer that, after
+        # 0.9 s, queued the request on the UI queue; but the pump
+        # switched off as soon as the slide-in ended (0.75 s) with an
+        # empty queue and _busy still False, so the request stayed
+        # queued with nobody to run it: composed window
+        # centred and analysis never started.
+        # Now refresh() is called directly on the main
+        # thread after setVisible: it sets _busy and starts the
+        # pump, so the pump stays alive as long as needed.
+        # Extraction runs in chunks via the UI queue, yielding
+        # to the event loop: the window still gets drawn.
         try:
             size = self.dialog.PosSize
             ax, ay, aw, ah = self._work_area()
@@ -1314,7 +1313,7 @@ class _Dialog:
             self.refresh()
 
     def close(self):
-        # riuso: nascondi senza distruggere, niente flash alla riapertura
+        # reuse: hide without destroying, no flash on reopening
         _save_column_widths(self.ctx, getattr(self, "grid", None))
         try:
             self.dialog.setVisible(False)
@@ -1342,10 +1341,10 @@ class _Dialog:
                 pass
 
     def refresh(self, force=False):
-        """Analisi in thread separato con barra di avanzamento: su
-        file grandi la finestra principale e LibreOffice restano
-        reattivi e si vede che sta lavorando. Schede/filtro riusano
-        la cache e applicano subito, senza thread."""
+        """Analysis in a separate thread with progress bar: on
+            large files the main window and LibreOffice stay
+            responsive and it is visible that work is happening.
+                Tabs/filter reuse the cache and apply at once, no thread."""
         if getattr(self, "_busy", False):
             return
         if not force and getattr(self, "_core_cache", None):
@@ -1363,12 +1362,12 @@ class _Dialog:
         self._extract_slices(progress)
 
     def _extract_slices(self, progress):
-        # Gli oggetti UNO del documento non sono utilizzabili in modo
-        # affidabile dal thread di lavoro (doc.Sheets puo' risultare
-        # None): l'estrazione gira sul thread principale a blocchi
-        # brevi, cedendo all'event loop tra un blocco e l'altro cosi'
-        # finestra e barra si ridisegnano. Nel worker va solo il
-        # core puro Python, senza oggetti UNO.
+        # The document's UNO objects are not reliably usable
+        # from the worker thread (doc.Sheets can come back
+        # None): extraction runs on the main thread in short
+        # chunks, yielding to the event loop between chunks so
+        # window and progress bar redraw. Only the pure-Python
+        # core goes to the worker, with no UNO objects.
         total_cells = [0]
         def on_extract(done, total):
             total_cells[0] = total
@@ -1414,7 +1413,7 @@ class _Dialog:
         _message(self.ctx, tr(self.lang, "error_title"), text)
 
     def _compute(self, progress, extract_cache, total_done=0):
-        # Solo core puro Python: nessun oggetto UNO in questo thread.
+        # Pure-Python core only: no UNO object in this thread.
         try:
             total_cells = [total_done]
             def phase(lo, hi, key="progress_analyse"):
@@ -1473,7 +1472,7 @@ class _Dialog:
             return
         self.rows = _rows
         all_lines = _all
-        # la prima riga e' la sintesi, gia' mostrata in alto in grassetto
+        # the first row is the summary, already shown bold at the top
         self._all_lines = all_lines
         wanted = self._wanted()
         category = getattr(self, "category_set", None)
@@ -1569,7 +1568,7 @@ class _Dialog:
             for c, (h, w) in enumerate(zip(headers, widths)):
                 cell = sheet.getCellByPosition(c, 0)
                 cell.String = h
-                cell.CharWeight = 150  # grassetto
+                cell.CharWeight = 150  # bold
                 cell.CharColor = 0xFFFFFF
                 cell.CellBackColor = 0x2F5496
                 sheet.Columns.getByIndex(c).Width = w
@@ -1662,9 +1661,9 @@ class _Dialog:
                     controller.setActiveSheet(sheet)
                     multi = line.get("cells") or []
                     if len(multi) > 1:
-                        # evidenzia tutte le celle (es. duplicati)
-                        # selezione multipla vera, senza toccare il
-                        # documento: contenitore creato dal documento
+                        # highlight all the cells (e.g. duplicates)
+                        # true multi-selection, without touching the
+                        # document: container created by the document
                         selected = False
                         try:
                             ranges = self.doc.createInstance(
@@ -1691,14 +1690,14 @@ class _Dialog:
                                                "names"):
                         _open_management(self.ctx, self.doc,
                                          line["action"], self.lang)
-                    # niente centratura: riporta la griglia a sinistra
+                    # no centring: bring the grid back to the left
                     try:
                         self.grid.goToCell(
                             0, max(0, self.grid.getCurrentRow()))
                     except Exception:
                         pass
-                    # Salto alla cella: la finestra si sposta a destra,
-                    # bordo destro dentro lo schermo, e resta visibile.
+                    # Jump to cell: the window moves to the right,
+                    # right edge inside the screen, and stays visible.
                     self.move_right()
                     try:
                         controller.Frame.activate()
@@ -1747,7 +1746,7 @@ class _Dialog:
 
 
 class _CategorySync(unohelper.Base, XItemListener):
-    """Tutte <-> singole: sempre coerenti, come nel filtro pivot."""
+    """All <-> individual: always consistent, as in the pivot filter."""
 
     def __init__(self, dialog, checks):
         self.dialog, self.checks, self.busy = dialog, checks, False
@@ -1779,7 +1778,7 @@ class _CategorySync(unohelper.Base, XItemListener):
 
 
 def _choose_categories(owner):
-    """Filtro categorie: stessa grafica della scelta fogli."""
+    """Category filter: same look as the sheet choice."""
     ctx, lang = owner.ctx, owner.lang
     smgr = ctx.ServiceManager
     model = smgr.createInstanceWithContext(
@@ -1892,7 +1891,7 @@ def _choose_categories(owner):
 
 
 def _choose_analysis_scope(ctx, lang, doc, preselected=None):
-    """Fogli da analizzare: insieme nomi, vuoto=tutti, None=annulla."""
+    """Sheets to analyse: set of names, empty=all, None=cancel."""
     names = list(doc.Sheets.ElementNames)
     if len(names) <= 1:
         return set()
@@ -2006,7 +2005,7 @@ def _choose_analysis_scope(ctx, lang, doc, preselected=None):
 
 
 def _choose_export_scope(ctx, lang):
-    """Tutto o vista corrente? None = annulla."""
+    """Everything or current view? None = cancel."""
     smgr = ctx.ServiceManager
     model = smgr.createInstanceWithContext(
         "com.sun.star.awt.UnoControlDialogModel", ctx)
@@ -2058,7 +2057,7 @@ def _choose_export_scope(ctx, lang):
 
 
 def _confirm_open(ctx, lang, text):
-    """Avviso esportazione con pulsante Apri subito."""
+    """Export notice with an Open button right away."""
     smgr = ctx.ServiceManager
     model = smgr.createInstanceWithContext(
         "com.sun.star.awt.UnoControlDialogModel", ctx)
@@ -2084,7 +2083,7 @@ def _confirm_open(ctx, lang, text):
     dialog.setModel(model)
     toolkit = smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", ctx)
     dialog.createPeer(toolkit, None)
-    try:  # centrata sullo schermo
+    try:  # centred on screen
         area = toolkit.getWorkArea()
         size = dialog.PosSize
         dialog.setPosSize(area.X + (area.Width - size.Width) // 2,
@@ -2111,7 +2110,7 @@ def _message(ctx, title, text):
 
 
 def _dispatch(ctx, doc, command):
-    """Esegue un comando .uno: sul documento; True se accettato."""
+    """Run a .uno: command on the document; True if accepted."""
     try:
         helper = ctx.ServiceManager.createInstanceWithContext(
             "com.sun.star.frame.DispatchHelper", ctx)
@@ -2156,14 +2155,14 @@ def _management_already_open(ctx, action):
 
 
 def _open_management(ctx, doc, action, lang):
-    """Apre la gestione giusta, se non e' gia' aperta."""
+    """Open the right management window, if not already open."""
     if _management_already_open(ctx, action):
         return
     if action == "condformat":
         _dispatch(ctx, doc, ".uno:ConditionalFormatManagerDialog")
     elif action == "validation":
         _dispatch(ctx, doc, ".uno:DataDataValidity")
-    else:  # names: prova i comandi noti, in ordine
+    else:  # names: try the known commands, in order
         for cmd in (".uno:ManageNames", ".uno:DefineName",
                     ".uno:NameDefine", ".uno:DefineNames"):
             if _dispatch(ctx, doc, cmd):
@@ -2172,7 +2171,7 @@ def _open_management(ctx, doc, action, lang):
 
 
 def _open_inspector(ctx):
-    """Apre (o richiama) la finestra di analisi sul documento Calc."""
+    """Open (or recall) the analysis window on the Calc document."""
     lang = _ui_lang(ctx)
     try:
         desktop = ctx.ServiceManager.createInstanceWithContext(
@@ -2195,7 +2194,7 @@ def _open_inspector(ctx):
                 dialog.doc = doc
                 dialog.scope_sheet = scope
                 if dialog.lang != lang:
-                    dialog.close()  # lingua UI cambiata: ricrea
+                    dialog.close()  # UI language changed: recreate
                     break
                 dialog.show()
                 dialog.dialog.setFocus()
@@ -2242,8 +2241,8 @@ def _save_column_widths(ctx, grid):
 
 
 def _welcome_flag(ctx):
-    """Percorso del file-segnaposto "benvenuto gia' mostrato" nel
-    profilo utente, o None se non determinabile."""
+    """Path of the 'welcome already shown' marker file in the
+        user profile, or None if it cannot be determined."""
     try:
         subst = ctx.ServiceManager.createInstanceWithContext(
             "com.sun.star.util.PathSubstitution", ctx)
@@ -2255,11 +2254,11 @@ def _welcome_flag(ctx):
 
 
 class _Welcome:
-    """Finestra di benvenuto alla prima installazione: indica dove
-    sono il nuovo pulsante e la nuova voce di menu. Un vero overlay
-    sopra le barre di LibreOffice non e' possibile via UNO (niente
-    coordinate dei pulsanti ne' disegno sopra la chrome), quindi si
-    usa una finestra centrata con icona e indicazioni precise."""
+    """Welcome window on first installation: shows where the
+    new button and menu entry are. A true overlay above the
+    LibreOffice toolbars is not possible via UNO (no button
+    coordinates, no drawing over the chrome), so a centred
+        window with icon and precise directions is used."""
 
     def __init__(self, ctx, lang):
         self.ctx, self.lang = ctx, lang
@@ -2287,12 +2286,12 @@ class _Welcome:
             return ctrl
 
         def wrapped(key, width=108):
-            # a-capo manuali: il WordBreak dei FixedText non e'
-            # affidabile su tutte le versioni
+            # manual line breaks: FixedText WordBreak is not
+            # reliable on all versions
             return "\n".join(textwrap.wrap(tr(lang, key), width))
 
-        # NB ordine di inserimento: il primo inserito sta sopra.
-        # Icone e testi prima, sfondi delle strisce per ultimi.
+        # NB insertion order: the first inserted is on top.
+        # Icons and texts first, strip backgrounds last.
         icon = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "..", "images", "icon.png")
         icon_url = uno.systemPathToFileUrl(os.path.normpath(icon))
@@ -2305,7 +2304,7 @@ class _Welcome:
             Label=wrapped("welcome_what") + "\n\n"
                   + wrapped("welcome_control"),
             FontHeight=9.5, TextColor=0x1A1A1A)
-        # striscia pulsante
+        # button strip
         add("ImageControl", "imgPulsante", 16, 104, 16, 16,
             ImageURL=icon_url, ScaleMode=1,
             BackgroundColor=0xDCE6F1)
@@ -2318,7 +2317,7 @@ class _Welcome:
             TextColor=0x404040, BackgroundColor=0xDCE6F1)
         add("FixedText", "bgPulsante", 10, 97, 300, 30,
             Label="", BackgroundColor=0xDCE6F1)
-        # striscia menu
+        # menu strip
         add("FixedText", "lblMenuIcona", 16, 139, 18, 18,
             Label="\u2630", FontHeight=13, FontWeight=150,
             TextColor=0x1F3864, BackgroundColor=0xDCE6F1)
@@ -2328,7 +2327,7 @@ class _Welcome:
             BackgroundColor=0xDCE6F1)
         add("FixedText", "bgMenu", 10, 133, 300, 30,
             Label="", BackgroundColor=0xDCE6F1)
-        # striscia clic
+        # click strip
         add("FixedText", "lblClicIcona", 16, 175, 18, 18,
             Label="\u279c", FontHeight=13, FontWeight=150,
             TextColor=0x1F3864, BackgroundColor=0xE2EFDA)
@@ -2405,8 +2404,8 @@ class _Welcome:
 
 
 class CalcInspectorFirstRunJob(unohelper.Base, XJob, XServiceInfo):
-    """Job onFirstVisibleTask: alla prima apertura di un documento
-    Calc dopo l'installazione mostra il benvenuto, una volta sola."""
+    """Job onFirstVisibleTask: on the first Calc document opened
+        after installation, shows the welcome, once only."""
 
     IMPL = "org.matteorossi.CalcInspector.FirstRunJob"
 
@@ -2423,12 +2422,12 @@ class CalcInspectorFirstRunJob(unohelper.Base, XJob, XServiceInfo):
                 "com.sun.star.frame.Desktop", self.ctx)
             doc = desktop.CurrentComponent
             if doc is None or not hasattr(doc, "Sheets"):
-                return None  # non e' Calc: riprova alla prossima sessione
+                return None  # not Calc: retry at the next session
             with open(flag, "w", encoding="utf-8") as fh:
                 fh.write("shown\n")
             _welcome = _Welcome(self.ctx, _ui_lang(self.ctx))
         except Exception:
-            pass  # il benvenuto non deve mai disturbare l'avvio
+            pass  # the welcome must never disturb startup
         return None
 
     def getImplementationName(self):

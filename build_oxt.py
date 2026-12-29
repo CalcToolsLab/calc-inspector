@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Impacchetta estensione/ in calc-inspector-0.13.4.oxt (zip)."""
+"""Package extension/ into calc-inspector-0.13.5.oxt (zip)."""
 import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).parent
-SRC = HERE / "estensione"
-OUT = HERE / "calc-inspector-0.13.4.oxt"
+SRC = HERE / "extension"
+OUT = HERE / "calc-inspector-0.13.5.oxt"
 FILES = [
     "META-INF/manifest.xml",
     "description.xml",
@@ -30,4 +30,4 @@ FILES = [
 with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as z:
     for rel in FILES:
         z.write(SRC / rel, rel)
-print("scritto", OUT, OUT.stat().st_size, "byte")
+print("wrote", OUT, OUT.stat().st_size, "byte")

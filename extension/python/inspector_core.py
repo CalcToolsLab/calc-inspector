@@ -1,17 +1,17 @@
-"""Nucleo di analisi di Calc Inspector — Python puro, niente UNO.
+"""Calc Inspector analysis core — pure Python, no UNO.
 
-Riceve celle gia' estratte dal documento vivo:
-    cells: {(foglio, riga0, col0): {"formula", "text", "value", "type", "error"}}
-           type in {"FORMULA", "TEXT", "VALUE", "EMPTY"}; error = codice int (0 = ok)
-    named: {nome: contenuto}   es. {"AliquotaIVA": "$'Dettaglio.2026'.$B$10"}
-    hidden: insieme dei fogli nascosti
+Receives cells already extracted from the live document:
+cells: {(sheet, row0, col0): {"formula", "text", "value", "type", "error"}}
+       type in {"FORMULA", "TEXT", "VALUE", "EMPTY"}; error = int code (0 = ok)
+named: {name: content}   e.g. {"VATRate": "$'Detail.2026'.$B$10"}
+hidden: set of hidden sheets
 
-Le formule sono quelle inglesi di cell.Formula (separatori ';',
-riferimenti Foglio.B2, $Foglio.$B$2:$B$10, 'Foglio.con.punto'.B4).
+Formulas are the English cell.Formula ones (';' separators,
+Sheet.B2 references, $Sheet.$B$2:$B$10, 'Sheet.with.dots'.B4).
 
-Restituisce problemi raggruppati per causa radice: le celle in errore che
-dipendono da altre celle in errore sono propagate e stanno sotto la
-causa; i cicli sono una causa unica.
+Returns problems grouped by root cause: error cells that depend on
+other error cells are propagated and sit under the cause; cycles
+are a single cause.
 """
 import bisect
 import functools
@@ -25,8 +25,8 @@ DATE_TEXT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^\d{1,2}/\d{1,2}/\d{4}$")
 VOLATILE_RE = re.compile(r"\b(INDIRECT|OFFSET|NOW|TODAY|RAND|RANDBETWEEN)\s*\(")
 ERROR_HINT_CODES = {522: "circular_ref"}
 
-# Nomi di funzione come li mostra Calc in italiano: nel report si usa
-# sempre la denominazione localizzata (RIF.RIGA, non ROW).
+# Function names as Calc shows them in Italian: the report always
+# uses the localised name (RIF.RIGA, not ROW).
 FN_IT = {
     "SUM": "SOMMA", "AVERAGE": "MEDIA", "IF": "SE", "IFERROR": "SE.ERRORE",
     "IFNA": "SE.NON.DISP", "VLOOKUP": "CERCA.VERT", "HLOOKUP": "CERCA.ORIZZ",
@@ -48,8 +48,8 @@ def fn_it(name):
     return FN_IT.get(name.upper(), name.upper())
 
 
-# Nomi delle funzioni citate nei messaggi, nelle altre lingue UI.
-# (La formula visualizzata resta sempre FormulaLocal.)
+# Names of functions cited in messages, in the other UI languages.
+# (The displayed formula always stays FormulaLocal.)
 FN_LOCAL = {
     "fr": {"SUM": "SOMME", "AVERAGE": "MOYENNE", "IF": "SI",
            "IFERROR": "SIERREUR", "IFNA": "SI.NON.DISP",
@@ -83,11 +83,11 @@ FN_LOCAL = {
 
 
 def fn_name(name, lang="it"):
-    """Nome funzione come lo mostra Calc nella lingua dell'interfaccia.
+    """Function name as Calc shows it in the interface language.
 
-    La formula visualizzata resta FormulaLocal; qui si traducono solo
-    i nomi citati nei messaggi (in inglese il nome e' gia' quello
-    interno, es. ROW; in italiano RIF.RIGA).
+    The displayed formula stays FormulaLocal; only the names
+    cited in messages are translated here (in English the name is
+    already the internal one, e.g. ROW; in Italian RIF.RIGA).
     """
     if lang == "it":
         return fn_it(name)
@@ -95,7 +95,7 @@ def fn_name(name, lang="it"):
 
 
 def display_formula(cell):
-    """Formula come la vede l'utente nel foglio (localizzata)."""
+    """Formula as the user sees it in the sheet (localised)."""
     return cell.get("formula_local") or cell.get("formula") or ""
 
 
@@ -104,7 +104,7 @@ _find_calls_cache = {}
 
 
 def find_calls(formula, names):
-    """Chiamate di funzione: [(nome, [argomenti], inizio, fine)]."""
+    """Function calls: [(name, [arguments], start, end)]."""
     key = (formula, tuple(names))
     hit = _find_calls_cache.get(key)
     if hit is not None:
@@ -143,7 +143,7 @@ def find_calls(formula, names):
 
 
 def _range_size(arg, sheet, cells, named):
-    """(righe, colonne) se l'argomento e' un singolo intervallo."""
+    """(rows, columns) if the argument is a single range."""
     _, ranges, _ = parse_refs(arg, sheet, cells, named)
     if len(ranges) != 1:
         return None
@@ -191,7 +191,7 @@ def _endpoint(text, current_sheet):
     m = ENDPOINT_RE.match(text.strip())
     if not m:
         return None
-    sheet = m.group(1) or m.group(2)  # None se non esplicito
+    sheet = m.group(1) or m.group(2)  # None if not explicit
     row = int(m.group(4)) - 1 if m.group(4) else None
     return sheet, col_index(m.group(3)), row
 
@@ -212,12 +212,12 @@ _special_cache = {}
 
 
 def _special_set(cells):
-    """Celle che covered deve contenere: errori, unite, totali."""
+    """Cells that covered must contain: errors, merged, totals."""
     entry = _special_cache.get("entry")
     if not entry or entry[0] is not cells:
-        # solo errori e unite: i totali SUM sono ovunque nei file
-        # reali e gonfierebbero covered per ogni intervallo citato;
-        # il controllo doppio conteggio li interroga a parte.
+        # only errors and merged cells: SUM totals are everywhere in real
+        # files and would inflate covered for every cited range;
+        # the double-count check queries them separately.
         special = {node for node, cell in cells.items()
                    if cell["error"] or cell.get("merged")}
         by_sheet = {}
@@ -241,10 +241,10 @@ _totals_cache = {}
 
 
 def _totals_in(cells, ranges, singles=()):
-    """Prime celle-totali (SUM/SUBTOTAL/AVERAGE) negli intervalli.
+    """First total cells (SUM/SUBTOTAL/AVERAGE) in the ranges.
 
-    Bastano le prime 4 in ordine per il dettaglio: non si enumerano
-    migliaia di totali per ogni formula che cita la colonna.
+    The first 4 in order are enough for the detail: thousands of
+    totals are not enumerated for every formula citing the column.
     """
     entry = _totals_cache.get("entry")
     if not entry or entry[0] is not cells:
@@ -282,13 +282,12 @@ def _totals_in(cells, ranges, singles=()):
 
 
 class _RangeBucket:
-    """Intervalli di una colonna: segment tree sulle righe.
+    """Ranges of one column: segment tree over rows.
 
-    Query puntuale (riga r): restituisce gli intervalli che coprono r
-    non ancora esauriti in questa visita, marcandoli esauriti. Ogni
-    intervallo viene restituito una volta sola per visita: il
-    downstream di una tabella citata da 50.000 formule costa O(50.000),
-    non O(celle x formule).
+    Point query (row r): returns the ranges covering r not yet
+    exhausted in this visit, marking them exhausted. Each range
+    is returned once per visit: the downstream of a table cited
+    by 50,000 formulas costs O(50,000), not O(cells x formulas).
     """
 
     def __init__(self, entries):
@@ -314,7 +313,7 @@ class _RangeBucket:
         self._insert(node * 2 + 1, mid + 1, hi, qlo, qhi, idx)
 
     def query_entries(self, r, c, out):
-        """uid degli intervalli che coprono (r, c)."""
+        """uids of the ranges covering (r, c)."""
         if not self.entries or r < self.coords[0] \
                 or r >= self.coords[-1]:
             return
@@ -358,12 +357,12 @@ _graph_cache = {}
 
 
 def _graph(cells, named):
-    """Dipendenze senza materializzare gli intervalli.
+    """Dependencies without materialising ranges.
 
-    Ritorna (deps_err, rev_singles, buckets):
-    deps_err nodo->celle in errore citate; rev_singles cella->formule
-    che la citano singolarmente; buckets (foglio, colonna)->_RangeBucket
-    degli intervalli distinti citati (colonna None = intervalli larghi).
+    Returns (deps_err, rev_singles, buckets):
+    deps_err node->cited error cells; rev_singles cell->formulas
+    citing it singly; buckets (sheet, column)->_RangeBucket of
+    the distinct cited ranges (column None = wide ranges).
     """
     entry = _graph_cache.get("entry")
     if entry and entry[0] is cells and entry[1] is named:
@@ -406,7 +405,7 @@ def _graph(cells, named):
 
 
 def _downstream(cells, named, starts):
-    """Formule a valle di starts (escluse le partenze), via intervalli."""
+    """Downstream formulas of starts (starts excluded), via ranges."""
     _, rev_singles, buckets, _ = _graph(cells, named)
     starts = set(starts)
     seen, frontier, exhausted = set(), list(starts), set()
@@ -429,16 +428,16 @@ def _downstream(cells, named, starts):
 
 
 class _Downstream:
-    """Conteggi e prime celle a valle, per molte interrogazioni.
+    """Downstream counts and first cells, for many queries.
 
-    Grafo ausiliario: vertici = formule + nodi-intervallo distinti.
-    Archi: cella -> intervalli che la coprono, intervallo -> formule
-    che lo citano, cella -> formule che la citano singolarmente.
-    SCC + DP a bitset sulle componenti: una tabella citata da 50.000
-    formule collassa in una componente e ogni conteggio e' immediato,
-    invece di una BFS da 50.000 nodi per ogni problema segnalato.
-    Se la stima di memoria dei bitset e' eccessiva si ripiega sulla
-    BFS per interrogazione (downstream locale nei file enormi).
+    Auxiliary graph: vertices = formulas + distinct range nodes.
+    Edges: cell -> ranges covering it, range -> formulas citing
+    it, cell -> formulas citing it singly. SCC + bitset DP over
+    components: a table cited by 50,000 formulas collapses into
+    one component and every count is immediate, instead of a
+    50,000-node BFS for every reported problem. If the bitset
+    memory estimate is excessive, fall back to per-query BFS
+    (local downstream in huge files).
     """
 
     def __init__(self, cells, named, progress=None, query_nodes=None):
@@ -448,10 +447,10 @@ class _Downstream:
         self.formulas = sorted(n for n, c in cells.items()
                                if c["formula"])
         self.findex = {n: i for i, n in enumerate(self.formulas)}
-        # Vertici extra per le celle senza formula che verranno
-        # interrogate (problemi su celle valore/testo, regole
-        # condizionali...): senza, ognuna lanciava una BFS completa
-        # sul grafo a valle (500 problemi = decine di secondi).
+        # Extra vertices for non-formula cells that will be
+        # queried (problems on value/text cells, conditional
+        # rules...): without them, each one launched a full BFS
+        # on the downstream graph (500 problems = tens of seconds).
         self.extra_nodes = sorted(
             n for n in (query_nodes or ())
             if n in cells and n not in self.findex)
@@ -493,10 +492,10 @@ class _Downstream:
         for ci, comp in enumerate(comps):
             for v in comp:
                 self.comp_of[v] = ci
-        # Successori per componente; una componente senza formule
-        # proprie e con un solo successore condivide il suo bitset
-        # (niente copia): la stima di memoria conta solo le
-        # componenti che materializzano davvero un bitset.
+        # Successors per component; a component with no formulas of
+        # its own and a single successor shares its bitset
+        # (no copy): the memory estimate counts only the
+        # components that actually materialise a bitset.
         succs, own_list = [], []
         for ci, comp in enumerate(comps):
             succ, own = set(), []
@@ -522,8 +521,8 @@ class _Downstream:
                 for v in vs:
                     b |= 1 << v
                 own[ci] = b
-            # Tarjan emette le SCC dai pozzi in su: i successori di
-            # una componente sono gia' stati processati.
+            # Tarjan emits SCCs from sinks upward: a component's
+            # successors have already been processed.
             bits = [0] * len(comps)
             for ci in range(len(comps)):
                 if not own[ci] and len(succs[ci]) == 1:
@@ -535,19 +534,19 @@ class _Downstream:
                 bits[ci] = b
             self.bits = bits
         else:
-            # Bitset completi troppo grandi: conteggi esatti a valle
-            # per componente con DP a blocchi di indici formula
-            # (bitset da 4096 bit, memoria limitata, OR in C).
-            # Senza questo, ogni problema segnalato lanciava una BFS
-            # sull'intero grafo: quadratico su catene/tabelle grandi
-            # (blocco all'87% sul campo).
+            # Full bitsets too large: exact downstream counts
+            # per component with DP over blocks of formula indices
+            # (4096-bit bitsets, bounded memory, OR in C).
+            # Without this, every reported problem launched a BFS
+            # over the whole graph: quadratic on large chains/tables
+            # (stuck at 87% in the field).
             n_formulas = len(self.formulas)
             block = 4096
             n_blocks = (n_formulas + block - 1) // block
             if len(comps) * max(1, n_blocks) <= 40_000_000:
                 comp_count = [0] * len(comps)
                 comp_first = [[] for _ in comps]
-                # formule proprie per componente, gia' ordinate
+                # own formulas per component, already sorted
                 for b0 in range(0, n_formulas, block):
                     b1 = min(n_formulas, b0 + block)
                     bits = [0] * len(comps)
@@ -637,7 +636,7 @@ class _Downstream:
             if v is not None:
                 b |= self.bits[self.comp_of[v]]
             else:
-                # cella senza formula: dipendenti diretti
+                # non-formula cell: direct dependents
                 for dep in self.rev_singles.get(node, ()):
                     b |= self.bits[self.comp_of[self.findex[dep]]]
                 uids = set()
@@ -657,7 +656,7 @@ class _Downstream:
         return b
 
     def count_first(self, starts, exclude=(), first=6):
-        """(conteggio a valle, prime `first` celle in ordine)."""
+        """(downstream count, first `first` cells in order)."""
         starts = set(starts)
         cache_key = (frozenset(starts), frozenset(exclude), first)
         hit = self._count_cache.get(cache_key)
@@ -755,11 +754,11 @@ def _downstream_info(cells, named, progress=None, query_nodes=None):
 
 
 def _parse_refs(formula, sheet, cells, named):
-    """Riferimenti di una formula.
+    """References of a formula.
 
-    Ritorna (singoli, intervalli, celle_coperte):
-    singoli = [(foglio, riga, col)], intervalli = [(foglio, r1, c1, r2, c2)]
-    con riga None per intera colonna, celle_coperte = nodi esistenti citati.
+    Returns (singles, ranges, covered_cells):
+    singles = [(sheet, row, col)], ranges = [(sheet, r1, c1, r2, c2)]
+    with row None for a whole column, covered_cells = cited existing nodes.
     """
     body = _strip_strings(formula)
     singles, ranges, covered, spans = [], [], set(), []
@@ -767,12 +766,12 @@ def _parse_refs(formula, sheet, cells, named):
     special = _special_index(cells)
 
     def expand(sheet_, r1, c1, r2, c2):
-        # covered serve solo per celle speciali (in errore, unite,
-        # totali SUM/SUBTOTAL/AVERAGE): espandere ogni intervallo su
-        # tutte le celle esplodeva con tabelle di ricerca citate da
-        # migliaia di formule (OOM su file reali). Le dipendenze
-        # complete per il downstream le ricostruisce _graph dagli
-        # intervalli, senza materializzarle.
+        # covered is only needed for special cells (error, merged,
+        # SUM/SUBTOTAL/AVERAGE totals): expanding every range over
+        # all cells exploded with lookup tables cited by
+        # thousands of formulas (OOM on real files). _graph rebuilds
+        # the full downstream dependencies from the ranges,
+        # without materialising them.
         ca, cb = min(c1, c2), max(c1, c2)
         if r1 is None:
             ra, rb = 0, 1048575
@@ -789,10 +788,10 @@ def _parse_refs(formula, sheet, cells, named):
         e1, e2 = _endpoint(m.group(1), sheet), _endpoint(m.group(2), sheet)
         if not e1 or not e2:
             continue
-        # un intervallo vero ha righe in entrambi o in nessuno (intera colonna)
+        # a true range has rows in both ends or in neither (whole column)
         if (e1[2] is None) != (e2[2] is None):
             continue
-        # il secondo estremo eredita il foglio del primo ($Dati.A1:B8)
+        # the second end inherits the first one's sheet ($Data.A1:B8)
         sheet_r = e1[0] or e2[0] or sheet
         spans.append(m.span())
         ranges.append((sheet_r, e1[2], e1[1], e2[2], e2[1]))
@@ -809,9 +808,9 @@ def _parse_refs(formula, sheet, cells, named):
         if (target_sheet, r, c) in _special_set(cells):
             covered.add((target_sheet, r, c))
 
-    # Con migliaia di nomi definiti, cercare ognuno in ogni formula
-    # e' quadratico: si intersecano i token della formula con
-    # l'indice dei nomi (cache sull'identita' di named).
+    # With thousands of defined names, searching each one in every
+    # formula is quadratic: intersect the formula tokens with
+    # the name index (cache on the identity of named).
     _named_items = []
     if named:
         entry = _named_index_cache.get("entry")
@@ -854,9 +853,10 @@ _named_index_cache = {}
 
 
 def parse_refs(formula, sheet, cells, named):
-    """parse_refs con cache: analyse/grouped/structured/performance
-    parsano le stesse formule; la cache vive quanto il documento
-    (chiave sull'identita' di cells/named, riferimenti tenuti vivi)."""
+    """Cached parse_refs: analyse/grouped/structured/performance
+    parse the same formulas; the cache lives as long as the
+    document (key on the identity of cells/named, references
+        kept alive)."""
     entry = _parse_cache.get("entry")
     if not entry or entry[0] is not cells or entry[1] is not named:
         entry = (cells, named, {})
@@ -884,8 +884,8 @@ def analyse(cells, named, hidden, extra=None, lang="it",
             progress=None):
     lang = normalize_lang(lang)
     extra = extra or {}
-    # grouped_report e structured_rows chiedono la stessa analisi
-    # sugli stessi oggetti: riusala invece di ricalcolarla.
+    # grouped_report and structured_rows ask for the same analysis
+    # on the same objects: reuse it instead of recomputing.
     key = (id(cells), id(named), id(hidden), id(extra), lang, len(cells))
     hit = _analyse_cache.get("entry")
     if hit and hit[0] == key and hit[1] is cells:
@@ -909,10 +909,11 @@ def _sorted_hidden(mapping, sheet):
 
 
 def _cond_candidate_pairs(rules, expand=0):
-    """Coppie (i, j), i<j, di regole sullo stesso foglio con intervalli
-    sovrapposti (expand=0) o anche adiacenti (expand=1), in ordine
-    originale. Con migliaia di regole il confronto a coppie completo
-    e' quadratico e blocca l'analisi; qui sweep sulle righe."""
+    """Pairs (i, j), i<j, of rules on the same sheet with overlapping
+    ranges (expand=0) or also adjacent ones (expand=1), in
+    original order. With thousands of rules the full pairwise
+    comparison is quadratic and blocks the analysis; sweep over
+        rows here."""
     by_sheet = defaultdict(list)
     for i, rule in enumerate(rules):
         for (r1, c1, r2, c2) in rule.get("ranges") or []:
@@ -932,7 +933,7 @@ def _cond_candidate_pairs(rules, expand=0):
 
 
 def _analyse(cells, named, hidden, extra, lang, progress=None):
-    """Elenco piatto: [(gravita, dove, tipo, dettaglio, nodo_o_None)]."""
+    """Flat list: [(severity, where, kind, detail, node_or_None)]."""
     problems = []
     sheets = defaultdict(dict)
     for (sheet, r, c), cell in cells.items():
@@ -983,10 +984,10 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                 problems.append(("INFO", where, tr(lang, "kind_volatile_fn"),
                                  f"{fn_name(fn, lang)} in {disp}", node))
             singles, ranges, covered = parse_refs(formula, sheet, cells, named)
-            # formula senza riferimenti: costante travestita. Escluse le
-            # volatili/senza argomenti legittime (OGGI, ADESSO, CASUALE,
-            # NON.DISP, RIF.RIGA/COLONNA senza argomento, PI.GRECO...),
-            # le celle in errore (gia' segnalate) e i letterali singoli.
+            # formula without references: a disguised constant. Excluded:
+            # legitimate volatile/no-argument ones (TODAY, NOW, RAND,
+            # NA, ROW/COLUMN with no argument, PI...),
+            # error cells (already reported) and single literals.
             if not is_error and not singles and not ranges and \
                     "[" not in formula and "#" not in formula and \
                     "file:" not in formula:
@@ -1017,7 +1018,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                     problems.append(("SOSPETTO", where,
                                      tr(lang, "kind_empty_cell_ref"),
                                      f"{where_of(target)} in {disp}", node))
-            # somma/media che esclude una cella numerica adiacente
+            # sum/average excluding an adjacent numeric cell
             for m in re.finditer(r"\b(SUM|AVERAGE)\s*\(([^()]*)\)",
                                  _strip_strings(formula)):
                 _, rr, _ = parse_refs(m.group(2), sheet, cells, named)
@@ -1041,7 +1042,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                  node))
             if not is_error:
                 body = _strip_strings(formula)
-                # gli argomenti di ricerca/indice non sono numeri magici
+                # lookup/index arguments are not magic numbers
                 for _, _, a, b in sorted(find_calls(
                         body, ["VLOOKUP", "HLOOKUP", "MATCH", "INDEX",
                                "FILTER", "SORTBY", "SEQUENCE", "ROW",
@@ -1056,7 +1057,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                      tr(lang, "kind_magic_number"),
                                      f"{', '.join(magic)}  in {disp}", node))
 
-            # 1. errore mascherato da SE.ERRORE / SE.NON.DISP
+            # 1. error masked by IFERROR / IFNA
             if not is_error:
                 for fn, args, _, _ in find_calls(formula, ["IFERROR", "IFNA"]):
                     bad = sorted(n for n in covered if cells[n]["error"])
@@ -1071,7 +1072,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                 formula=disp),
                              node))
                         break
-            # 2. divisione per cella vuota o zero
+            # 2. division by an empty or zero cell
             for m in re.finditer(r"/\s*\(?\s*(" + _END + r")\s*\)?",
                                  _strip_strings(formula)):
                 ep = _endpoint(m.group(1), sheet)
@@ -1087,7 +1088,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                          tr(lang, "detail_denominator",
                             cell=where_of(target), formula=disp), node))
                     break
-            # 3. ricerca approssimata non dichiarata
+            # 3. undeclared approximate lookup
             for fn, args, _, _ in find_calls(
                     formula, ["VLOOKUP", "HLOOKUP", "MATCH"]):
                 if fn in ("VLOOKUP", "HLOOKUP"):
@@ -1103,7 +1104,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                          tr(lang, "detail_exact_not_required",
                             formula=disp), node))
                     break
-            # 4. intervalli di dimensioni diverse (matriciali e dinamici)
+            # 4. ranges of different sizes (array and dynamic)
             for fn, args, _, _ in find_calls(
                     formula, ["SUMPRODUCT", "MMULT", "FILTER", "SORTBY"]):
                 sizes = [_range_size(a, sheet, cells, named) for a in args]
@@ -1124,7 +1125,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                             formula=disp),
                          node))
                     break
-            # 4b. INDICE fuori dall'intervallo
+            # 4b. INDEX outside the range
             for fn, args, _, _ in find_calls(formula, ["INDEX"]):
                 if len(args) >= 2 and args[1].strip().isdigit():
                     size = _range_size(args[0], sheet, cells, named)
@@ -1137,7 +1138,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                 rows=size[0], cols=size[1], formula=disp),
                              node))
                         break
-            # 5. possibile doppio conteggio nei totali
+            # 5. possible double counting in totals
             done_dc = False
             for fn, args, _, _ in find_calls(formula, ["SUM", "AVERAGE"]):
                 if done_dc:
@@ -1157,7 +1158,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                 formula=disp), node))
                         done_dc = True
                         break
-            # 6. confronto fragile
+            # 6. fragile comparison
             body_cmp = formula
             fragile = None
             if '""' in body_cmp and re.search(r'""\s*[^<>=]*=|=\s*""', body_cmp[1:]):
@@ -1169,7 +1170,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                 problems.append(("SOSPETTO", where,
                                  tr(lang, "kind_fragile_cmp"),
                                  f"{fragile}  in {disp}", node))
-            # 8. formula che include se stessa nell'intervallo
+            # 8. formula including itself in the range
             for (s2, r1, c1, r2, c2) in ranges:
                 if s2 == sheet and r1 is not None and \
                         min(r1, r2) <= r <= max(r1, r2) and \
@@ -1179,7 +1180,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                          tr(lang, "detail_range_contains", where=where,
                             formula=disp), node))
                     break
-            # 9. riferimento a intervallo espanso (#) su cella non dinamica
+            # 9. spill-range reference (#) on a non-dynamic cell
             for m in re.finditer(
                     r"(?<![\w$.'])(\$?(?:'[^']+'|[A-Za-z_][\w.]*)\.)?"
                     r"\$?([A-Z]{1,3})\$?(\d+)#", _strip_strings(formula)):
@@ -1199,7 +1200,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                     break
 
     _prog(0.69)
-    # blocchi in colonna: formula incoerente e costante in mezzo alle formule
+    # column blocks: inconsistent formula and constant among formulas
     for sheet, sheet_cells in sheets.items():
         by_col = defaultdict(list)
         for (r, c), cell in sheet_cells.items():
@@ -1249,7 +1250,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
 
 
     _prog(0.72)
-    # ---------- Collegamenti ----------
+    # ---------- Links ----------
     named_local = extra.get("named_local") or {}
     for sheet_l, local in named_local.items():
         for name, content in local.items():
@@ -1277,7 +1278,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                      tr(lang, "kind_named_empty"),
                                      content, None))
 
-    # ---------- Dati ----------
+    # ---------- Data ----------
     hidden_rows = extra.get("hidden_rows") or {}
     hidden_cols = extra.get("hidden_cols") or {}
     for _i, node in enumerate(sorted(cells)):
@@ -1326,7 +1327,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                      f"{', '.join(where_of(n) for n in sorted(merged_in)[:4])}"
                      f" in {display_formula(cell)}", node))
     _prog(0.85)
-    # duplicati in colonna chiave e valori anomali, per colonna
+    # duplicates in a key column and outliers, per column
     for sheet, sheet_cells in sheets.items():
         by_col = defaultdict(list)
         for (r, c), cell in sheet_cells.items():
@@ -1343,7 +1344,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                     rows_by_text = defaultdict(list)
                     for r, cell in vals:
                         rows_by_text[cell["text"].strip()].append(r)
-                    for d in dup:  # una voce per valore duplicato
+                    for d in dup:  # one entry per duplicated value
                         dup_rows = rows_by_text[d]
                         where_dup = [f"{col_name(c)}{r + 1}"
                                      for r in dup_rows]
@@ -1373,7 +1374,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                              (sheet, r, c)))
 
     _prog(0.89)
-    # ---------- Struttura ----------
+    # ---------- Structure ----------
     for sheet_v in sorted(extra.get("very_hidden") or ()):
         problems.append(("INFO", sheet_v, tr(lang, "kind_very_hidden"),
                          tr(lang, "detail_very_hidden"),
@@ -1399,7 +1400,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                              tr(lang, "detail_chars",
                                 n=len(cell["formula"]),
                                 formula=display_formula(cell)[:60]), node))
-        # profondita' di SE annidati
+        # depth of nested IFs
         depth = max_depth = 0
         for m in re.finditer(r"\bIF\s*\(|[()]", _strip_strings(cell["formula"])):
             tok = m.group(0)
@@ -1415,7 +1416,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                              tr(lang, "detail_levels", n=max_depth,
                                 formula=display_formula(cell)[:60]), node))
     _prog(0.94)
-    # riferimenti misti incoerenti in blocchi copiati
+    # inconsistent mixed references in copied blocks
     for sheet, sheet_cells in sheets.items():
         by_col = defaultdict(list)
         for (r, c), cell in sheet_cells.items():
@@ -1461,9 +1462,9 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
             problems.append(("INFO", name, tr(lang, "kind_named_unused"),
                              content, None))
 
-    # ---------- Celle sbloccate su foglio protetto ----------
-    # extra["unlocked"]: {foglio: {"cells": [nodi], "formulas": [nodi]}}
-    # popolato dall'estrazione solo se il foglio e' protetto.
+    # ---------- Unlocked cells on a protected sheet ----------
+    # extra["unlocked"]: {sheet: {"cells": [nodes], "formulas": [nodes]}}
+    # filled by extraction only if the sheet is protected.
     for sheet_u, unl in sorted((extra.get("unlocked") or {}).items()):
         for key_u, kind_u, detail_u, sev_u in (
                 ("formulas", "kind_unlocked_formulas",
@@ -1477,9 +1478,9 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                      tr(lang, detail_u, n=len(nodes_u),
                         cells=", ".join(where_of(n) for n in nodes_u[:6])),
                      nodes_u[0]))
-    # ---------- Celle invisibili ----------
-    # extra["invisible"]: [(nodo, motivo, testo, fmt)] motivo in
-    # {"color", "format", "hidden"}; solo celle con contenuto.
+    # ---------- Invisible cells ----------
+    # extra["invisible"]: [(node, reason, text, fmt)], reason in
+    # {"color", "format", "hidden"}; content cells only.
     for node_i, reason_i, text_i, fmt_i in extra.get("invisible") or []:
         if reason_i == "format":
             detail_i = tr(lang, "detail_invisible_format",
@@ -1491,7 +1492,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
         problems.append(("SOSPETTO", where_of(node_i),
                          tr(lang, "kind_invisible_cell"), detail_i, node_i))
 
-    # ---------- Inventario nascosti / formattazione oltre i dati ----------
+    # ---------- Hidden inventory / formatting beyond the data ----------
     for sheet_i, inv in sorted((extra.get("hidden_inventory") or {}).items()):
         mr, fr, mc, fc, first = inv
         if mr or fr or mc or fc:
@@ -1507,7 +1508,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                  tr(lang, "detail_formatting_beyond", n=n,
                     where=f"{col_name(max_c)}{max_r + 1}"), first))
     _prog(0.98)
-    # ---------- Analisi regole formattazione condizionale ----------
+    # ---------- Conditional formatting rule analysis ----------
     rules = extra.get("cond_rules") or []
     for rule in rules:
         sheet_r = rule.get("sheet", "")
@@ -1570,9 +1571,9 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                 detail=tr(lang, "detail_cond_adjacent",
                                           merged=merged)),
                              node_r))
-    # regole mai vere sui dati attuali: solo condizioni numeriche
-    # semplici e valori numerici confrontabili, prudente sui falsi
-    # positivi (almeno 5 valori, copertura >=80% del contenuto).
+    # rules never true on current data: simple numeric conditions
+    # and comparable numeric values only, cautious about false
+    # positives (at least 5 values, coverage >=80% of content).
     for rule in rules:
         cond = _cond_interval(rule.get("formula"))
         if cond is None:
@@ -1597,9 +1598,9 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                         formula=rule.get("formula"), rng=rng,
                         n=len(vals)),
                      (rule.get("sheet", ""), min(r1, r2), min(c1, c2))))
-    # oscurata da prioritaria / ordine sospetto: l'ordine in lista e'
-    # l'ordine di priorita' (prima = prioritaria). Intervalli identici
-    # gia' trattati sopra: qui solo sovrapposizioni parziali o contenute.
+    # shadowed by a higher-priority rule / suspicious order: list
+    # order is priority order (first = highest). Identical ranges
+    # already handled above: here only partial/contained overlaps.
     _intervals = [_cond_interval(rule.get("formula")) for rule in rules]
     for i, j in _cond_candidate_pairs(rules, expand=0):
         a, b = rules[i], rules[j]
@@ -1615,7 +1616,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
             for ra in a.get("ranges") or []:
                 for rb in b.get("ranges") or []:
                     if ra == rb:
-                        continue  # gia' segnalata come sovrapposta
+                        continue  # already reported as overlapped
                     overlap = not (ra[2] < rb[0] or rb[2] < ra[0] or
                                    ra[3] < rb[1] or rb[3] < ra[1])
                     if not overlap:
@@ -1665,9 +1666,9 @@ def _count_in_range(cells, sheet, r1, c1, r2, c2):
 
 
 def _cond_interval(f):
-    """Condizione numerica semplice -> (lo, lo_incl, hi, hi_incl).
+    """Simple numeric condition -> (lo, lo_incl, hi, hi_incl).
 
-    None per formule complesse o non numeriche: niente falsi positivi.
+    None for complex or non-numeric formulas: no false positives.
     """
     m = re.match(r"^\s*(>=|<=|>|<|=)\s*(-?[\d.,]+)\s*$", f or "")
     if not m:
@@ -1690,7 +1691,7 @@ def _cond_holds(interval, value):
 
 
 def _interval_includes(outer, inner):
-    """True se ogni valore che soddisfa inner soddisfa anche outer."""
+    """True if every value satisfying inner also satisfies outer."""
     lo_ok = outer[0] < inner[0] or (outer[0] == inner[0] and
                                     (outer[1] or not inner[1]))
     hi_ok = outer[2] > inner[2] or (outer[2] == inner[2] and
@@ -1699,10 +1700,10 @@ def _interval_includes(outer, inner):
 
 
 def _cond_relation(f1, f2):
-    """Relazione tra due condizioni numeriche semplici (>100, <100...).
+    """Relation between two simple numeric conditions (>100, <100...).
 
-    'shadowed': una include l'altra (la seconda non si applica mai);
-    'disjoint': complementari, mai vere insieme; None: non decidibile.
+    'shadowed': one includes the other (the second never applies);
+    'disjoint': complementary, never true together; None: undecidable.
     """
     def parse(f):
         m = re.match(r"^\s*(>=|<=|>|<|=)\s*(-?[\d.,]+)\s*$", f or "")
@@ -1763,7 +1764,7 @@ def _scc(nodes, deps):
 
 @functools.lru_cache(maxsize=None)
 def _action_for(kind, lang):
-    """Segnalazione senza cella -> finestra di gestione da aprire."""
+    """Finding without a cell -> management window to open."""
     for key in ("cond_format", "kind_cond_huge", "kind_cond_empty",
                 "kind_cond_overlap", "kind_cond_complementary",
                 "kind_cond_complementary_same", "kind_cond_never_true",
@@ -1814,11 +1815,11 @@ def _category_for(kind, lang):
 
 def grouped_report(cells, named, hidden, extra=None, lang="it",
                    progress=None):
-    """Righe per l'interfaccia: [{cat, text, node, section}] per causa.
+    """Rows for the interface: [{cat, text, node, section}] by cause.
 
-    section: 'header' sintesi, 'other' intestazione altri problemi,
-    'total' riga finale, '' righe normali (l'interfaccia filtra su
-    questo, non sul testo tradotto).
+    section: 'header' summary, 'other' other-problems heading,
+    'total' final row, '' normal rows (the interface filters on
+    this, not on the translated text).
     """
     lang = normalize_lang(lang)
     def _prog(frac):
@@ -1843,8 +1844,8 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
 
     _roots_cache = {}
     def roots_reached(node):
-        # una BFS per cella propagata, non per (causa x propagata):
-        # con migliaia di errori il prodotto era quadratico.
+        # one BFS per propagated cell, not per (cause x propagated):
+        # with thousands of errors the product was quadratic.
         hit = _roots_cache.get(node)
         if hit is not None:
             return hit
@@ -1873,7 +1874,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
         extra = reasons.get(node, [])
         tag = f"  [{'; '.join(extra)}]" if extra else ""
         formula = display_formula(cell)
-        if len(formula) > 55:  # la formula intera resta nell'esportazione
+        if len(formula) > 55:  # the whole formula stays in the export
             formula = formula[:52] + '…'
         return f"{where_of(node)} {cell['text']}  {formula}{tag}"
 
@@ -1898,8 +1899,8 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
         comp = sorted(comps[i])
         is_cycle = len(comp) > 1 or any(n in deps[n] for n in comp)
         label = tr(lang, "cause_cycle" if is_cycle else "cause")
-        # frecce figlie allineate sotto la prima lettera del riferimento
-        # di cella della causa (dopo "[CAUSA] "), in ogni lingua
+        # child arrows aligned under the first letter of the cause's
+        # cell reference (after "[CAUSE] "), in every language
         indent = " " * (len(label) + 4)
         lines.append({"cat": "ERRORE", "node": comp[0], "section": "",
                       "text": f"[{label}] " + " <-> ".join(describe(n) for n in comp)})
@@ -1974,10 +1975,10 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
 
 def structured_rows(cells, named, hidden, extra=None, lang="it",
                     progress=None):
-    """Righe strutturate per l'esportazione .ods.
+    """Structured rows for the .ods export.
 
-    Ogni riga: (categoria, ruolo, cella, valore, formula, tipo,
-    dettaglio, causa_radice, passi, celle_a_valle)
+    Each row: (category, role, cell, value, formula, kind,
+    detail, root_cause, steps, downstream_cells)
     """
     lang = normalize_lang(lang)
     def _prog(frac):
@@ -2021,8 +2022,8 @@ def structured_rows(cells, named, hidden, extra=None, lang="it",
             _prog(0.86 + 0.14 * _i / max(1, len(problems)))
         sev, where, kind, detail, node = prob[:5]
         cat = "ERRORE" if sev in ("ERRORE", "COLLEGAMENTO") else sev
-        # cat resta il codice interno (filtri); ruolo e' gia' tradotto,
-        # la categoria viene tradotta in fase di esportazione.
+        # cat stays the internal code (filters); role is already
+        # translated, the category is translated at export time.
         ruolo, causa, passi = cat_label(lang, cat).capitalize(), "", ""
         if node is not None and node in errors:
             if comp_of[node] in root_comps:
@@ -2050,7 +2051,7 @@ def structured_rows(cells, named, hidden, extra=None, lang="it",
 
 def performance_report(cells, named, hidden, extra=None, lang="it",
                        progress=None):
-    """Vista Prestazioni: righe {cat,text,node,section} con suggerimenti."""
+    """Performance view: {cat,text,node,section} rows with suggestions."""
     lang = normalize_lang(lang)
     def _prog(frac):
         if progress is not None:
@@ -2065,7 +2066,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
     lines = [{"cat": "INFO", "node": None, "section": "header",
               "text": tr(lang, "perf_title")}]
     found = False
-    # volatili con cascata
+    # volatiles with cascade
     for node in sorted(cells):
         f = cells[node]["formula"]
         if f:
@@ -2078,7 +2079,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                                       lang, "perf_volatile",
                                       fn=fn_name(fn, lang), n=n)})
     _prog(0.45)
-    # sottoespressioni ripetute (chiamate normalizzate)
+    # repeated subexpressions (normalised calls)
     expr_count, expr_node = Counter(), {}
     for node in sorted(cells):
         f = cells[node]["formula"]
@@ -2100,7 +2101,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                               lang, "perf_repeated_benefit", n=n,
                               expr=expr, saved=n - 1)})
     _prog(0.60)
-    # intervalli citati da molte formule / colonne intere
+    # ranges cited by many formulas / whole columns
     range_count, whole, whole_node = Counter(), 0, None
     for node, cell in cells.items():
         if cell["formula"]:
@@ -2118,7 +2119,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
             lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": (s, r1, c1), "section": "",
                           "text": tr(lang, "perf_range_repeated", rng=rng, n=n)})
     _prog(0.72)
-    # ricerche esatte lineari su grandi intervalli
+    # linear exact lookups on large ranges
     linear = {}
     for node in sorted(cells):
         f = cells[node]["formula"]
@@ -2151,7 +2152,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                           lang, "perf_linear_lookup",
                           fn=fn_name(fn, lang), n=n, rows=span)})
     _prog(0.84)
-    # MATR.SOMMA.PRODOTTO con molte condizioni su grandi intervalli
+    # SUMPRODUCT with many conditions on large ranges
     sump = {}
     for node in sorted(cells):
         f = cells[node]["formula"]
@@ -2178,7 +2179,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                           fn=fn_name("SUMPRODUCT", lang), conds=conds,
                           rows=rows_sp, n=n)})
     _prog(0.93)
-    # collegamenti esterni numerosi
+    # numerous external links
     ext_nodes = [node for node in sorted(cells)
                  if cells[node]["formula"] and (
                      "[" in cells[node]["formula"] or
@@ -2191,7 +2192,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                       "section": "",
                       "text": f"{where_of(ext_nodes[0])} — " + tr(
                           lang, "perf_external_many", n=len(ext_nodes))})
-    # area usata gonfiata: rettangolo enorme, contenuto rado
+    # inflated used area: huge rectangle, sparse content
     by_sheet = defaultdict(list)
     for (s, r, c) in cells:
         by_sheet[s].append((r, c))
@@ -2207,7 +2208,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                           "text": f"{s} — " + tr(
                               lang, "perf_used_area", sheet=s,
                               area=area, n=len(pts))})
-    # formattazione diretta su celle vuote (extra dall'estrazione)
+    # direct formatting on empty cells (extra from extraction)
     for s, (n, first) in sorted(
             ((extra or {}).get("formatting_empty") or {}).items()):
         if n >= 100:

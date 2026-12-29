@@ -1,13 +1,12 @@
 import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent / "estensione" / "python"))
+import os; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "extension", "python"))
 from inspector_core import grouped_report, analyse
 
 def C(formula=None,text="",value=0.0,type_=None,error=0):
     return {"formula":formula,"text":text,"value":value,
             "type":type_ or ("FORMULA" if formula else "VALUE"),"error":error}
 cells={}
-# Vendite F2:F10, D10 testo, H2 errore
+# Sales F2:F10, D10 text, H2 error
 for r in range(2,11):
     cells[("Vendite",r-1,3)]=C(text=str(r),value=r)
     cells[("Vendite",r-1,4)]=C(text="10",value=10)
@@ -15,7 +14,7 @@ for r in range(2,11):
     cells[("Vendite",r-1,5)]=C(formula=f,text="100",value=100)
 cells[("Vendite",9,3)]=C(text="15",type_="TEXT")
 cells[("Vendite",1,7)]=C(formula="=1/0",text="#DIV/0!",error=502)
-# Dettaglio
+# Detail
 for i,reg in enumerate(["Nord","Centro","Sud"]):
     r=4+i
     cells[("Dettaglio.2026",r-1,0)]=C(text=reg,type_="TEXT")
@@ -23,7 +22,7 @@ for i,reg in enumerate(["Nord","Centro","Sud"]):
 cells[("Dettaglio.2026",7,1)]=C(formula="=SUM(B4:B6)",text="3",value=3)
 cells[("Dettaglio.2026",9,1)]=C(text="22%",value=0.22)
 cells[("Dettaglio.2026",10,1)]=C(formula="=B8*(1+AliquotaIVA)",text="3.66",value=3.66)
-# Difetti
+# Defects
 dif=[("='file:///tmp/archivio-inesistente.xlsx'#$Dati.A1","Err:540",540),
 ("=SUM(#REF!)","#REF!",522),("=NomeCheNonEsiste+1","#NAME?",525),
 ("=FUNZIONEINESISTENTE(1)","#NAME?",525),('="abc"*2',"#VALUE!",519),
