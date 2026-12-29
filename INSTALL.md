@@ -1,4 +1,4 @@
-# Calc Inspector 0.13.5 — installation
+# Calc Inspector 0.13.6 — installation
 
 A LibreOffice Calc extension that finds errors, broken links and
 suspicious formulas and groups them by root cause. It reports
@@ -10,7 +10,7 @@ LibreOffice's: English, Italian, French, Spanish or German.
 
 ## Installation
 
-1. Download `calc-inspector-0.13.5.oxt` from the Releases page of
+1. Download `calc-inspector-0.13.6.oxt` from the Releases page of
    the GitHub repository.
 2. Open LibreOffice Calc.
 3. **Tools → Extensions → Add…** and select the `.oxt` file.

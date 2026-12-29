@@ -11,6 +11,22 @@ modifies your document.
 
 *Leggi in italiano: [README.it.md](README.it.md)*
 
+## Screenshots
+
+Choose which sheets to analyze (Ctrl+click for several):
+
+![Select sheets](screenshots/01-select-sheets.png)
+
+Filter findings by category:
+
+![Filter by categories](screenshots/02-filter-by-categories.png)
+
+Errors grouped by root cause — one click takes you to the cell:
+
+![Progress bar with time estimate on large files](screenshots/03-analyzing.png)
+
+![Errors by root cause](screenshots/04-errors-by-root-cause.png)
+
 ## What it checks
 
 - Cells in error, grouped by root cause, with propagated errors and

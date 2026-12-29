@@ -10,6 +10,22 @@ il controllo sui tuoi dati resta tuo. Non modifica mai il documento.
 
 *Read in English: [README.md](README.md)*
 
+## Screenshot
+
+Scegli quali fogli analizzare (Ctrl+clic per più fogli):
+
+![Scelta fogli](screenshots/01-select-sheets.png)
+
+Filtra le segnalazioni per categoria:
+
+![Filtro per categorie](screenshots/02-filter-by-categories.png)
+
+Errori raggruppati per causa radice — un clic e sei sulla cella:
+
+![Barra di avanzamento con stima del tempo sui file grandi](screenshots/03-analyzing.png)
+
+![Errori per causa radice](screenshots/04-errors-by-root-cause.png)
+
 ## Cosa controlla
 
 - Celle in errore raggruppate per causa radice, con errori propagati
