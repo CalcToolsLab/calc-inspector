@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Impacchetta estensione/ in calc-inspector-0.13.0.oxt (zip)."""
+"""Impacchetta estensione/ in calc-inspector-0.13.4.oxt (zip)."""
 import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).parent
 SRC = HERE / "estensione"
-OUT = HERE / "calc-inspector-0.13.0.oxt"
+OUT = HERE / "calc-inspector-0.13.4.oxt"
 FILES = [
     "META-INF/manifest.xml",
     "description.xml",

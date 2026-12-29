@@ -2,9 +2,9 @@
 <description xmlns="http://openoffice.org/extensions/update/2006"
              xmlns:xlink="http://www.w3.org/1999/xlink">
  <identifier value="org.matteorossi.calc-inspector"/>
- <version value="0.13.0"/>
+ <version value="0.13.4"/>
  <update-download>
-  <src xlink:href="https://github.com/CalcToolsLab/calc-inspector/releases/download/v0.13.0/calc-inspector-0.13.0.oxt"/>
+  <src xlink:href="https://github.com/CalcToolsLab/calc-inspector/releases/download/v0.13.4/calc-inspector-0.13.4.oxt"/>
  </update-download>
  <release-notes>
   <src xlink:href="https://github.com/CalcToolsLab/calc-inspector/releases"/>

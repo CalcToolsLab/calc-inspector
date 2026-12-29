@@ -297,6 +297,16 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                     num_fmt = cell.NumberFormat
                 except Exception:
                     num_fmt = None
+            if not error and (r, c) in formula_pos:
+                # getPropertyValues puo' restituire Error=None anche
+                # per celle in errore: rileggi la proprieta' singola
+                try:
+                    error = cell.Error or 0
+                except Exception:
+                    error = 0
+                if not error and text and (text.startswith("#")
+                                           or text.startswith("Err:")):
+                    error = 1
             formula = bulk_formulas.get((r, c))
             if not formula and (r, c) in formula_pos:
                 try:
@@ -1932,7 +1942,7 @@ def _choose_analysis_scope(ctx, lang, doc, preselected=None):
     warn.TextColor = 0xC00000
     model.insertByName("lblWarn", warn)
     for name, caption, x, kind in (("btnOk", tr(lang, "analyze_btn"), 118, 1),
-                                   ("btnCancel", "Annulla", 170, 2)):
+                                   ("btnCancel", tr(lang, "cancel"), 170, 2)):
         btn = model.createInstance("com.sun.star.awt.UnoControlButtonModel")
         btn.PositionX, btn.PositionY = x, 172
         btn.Width, btn.Height = 48, 16
