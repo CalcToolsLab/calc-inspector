@@ -886,7 +886,8 @@ def analyse(cells, named, hidden, extra=None, lang="it",
     extra = extra or {}
     # grouped_report and structured_rows ask for the same analysis
     # on the same objects: reuse it instead of recomputing.
-    key = (id(cells), id(named), id(hidden), id(extra), lang, len(cells))
+    key = (id(cells), id(named), id(hidden), id(extra), lang, len(cells),
+           extra.get("include_globals", True))
     hit = _analyse_cache.get("entry")
     if hit and hit[0] == key and hit[1] is cells:
         return list(hit[2])
@@ -1009,8 +1010,20 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                      tr(lang, "kind_whole_column"),
                                      disp, node))
                     break
+            _hidden_dep_done = set()
+            for (s2, r1, c1, r2, c2) in ranges:
+                if s2 in hidden and s2 != sheet and \
+                        s2 not in _hidden_dep_done:
+                    _hidden_dep_done.add(s2)
+                    problems.append(("INFO", where,
+                                     tr(lang, "kind_hidden_sheet_dep"),
+                                     f"{s2}!{col_name(min(c1, c2))}"
+                                     f"{(min(r1, r2) + 1) if r1 is not None else ''}",
+                                     node))
             for target in singles:
-                if target[0] in hidden and target[0] != sheet:
+                if target[0] in hidden and target[0] != sheet and \
+                        target[0] not in _hidden_dep_done:
+                    _hidden_dep_done.add(target[0])
                     problems.append(("INFO", where,
                                      tr(lang, "kind_hidden_sheet_dep"),
                                      where_of(target), node))
@@ -1048,6 +1061,21 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                "FILTER", "SORTBY", "SEQUENCE", "ROW",
                                "COLUMN"]), reverse=True):
                     body = body[:a] + " " + body[b:]
+                # code parameters are not embedded constants:
+                # SUBTOTAL(9;...) 9 = SUM, AGGREGATE(1;4;...),
+                # WEEKDAY(date;2), ROUND(x;2) decimals, etc.
+                for fn_c, args_c, a, b in sorted(find_calls(
+                        body, ["SUBTOTAL", "AGGREGATE"]), reverse=True):
+                    if args_c:
+                        pos = body.find(args_c[0], a, b)
+                        if pos >= 0:
+                            body = body[:pos] + " " + \
+                                body[pos + len(args_c[0]):]
+                    if fn_c == "AGGREGATE" and len(args_c) > 1:
+                        pos = body.find(args_c[1], a, b)
+                        if pos >= 0:
+                            body = body[:pos] + " " + \
+                                body[pos + len(args_c[1]):]
                 body = RANGE_RE.sub("", body)
                 body = SINGLE_RE.sub("", body)
                 magic = [x for x in re.findall(r"(?<![\w$.])(\d+(?:\.\d+)?)(?![\w(])", body)
@@ -1078,7 +1106,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                 ep = _endpoint(m.group(1), sheet)
                 if not ep or ep[2] is None:
                     continue
-                target = (ep[0], ep[2], ep[1])
+                target = (ep[0] or sheet, ep[2], ep[1])
                 tcell = cells.get(target)
                 if tcell is None or (not tcell["error"] and tcell["value"] == 0
                                      and tcell["type"] in ("VALUE", "FORMULA")):
@@ -1260,7 +1288,12 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                      tr(lang, "kind_local_shadows"),
                      tr(lang, "detail_local_global", local=content,
                         global_=named[name]), None))
-    all_named = list(named.items()) + [
+    _include_globals = extra.get("include_globals", True)
+    _used_tokens = set(re.findall(
+        r"[A-Za-z_][\w.]*", " ".join(all_formulas)))
+    _global_items = [(n, c) for n, c in named.items()
+                     if _include_globals or n in _used_tokens]
+    all_named = _global_items + [
         (f"{sh}!{n}", c) for sh, loc in named_local.items()
         for n, c in loc.items()]
     for name, content in all_named:
@@ -1273,7 +1306,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
             eps = [_endpoint(x, None) for x in content.split(":")]
             if len(eps) == 1 and eps[0] and eps[0][0] and eps[0][2] is not None:
                 node = (eps[0][0], eps[0][2], eps[0][1])
-                if node not in cells:
+                if eps[0][0] in sheets and node not in cells:
                     problems.append(("SOSPETTO", name,
                                      tr(lang, "kind_named_empty"),
                                      content, None))
@@ -1286,7 +1319,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
             _prog(0.73 + 0.11 * _i / _total)
         sheet, r, c = node
         cell = cells[node]
-        if cell.get("is_date") and cell["value"] and \
+        if cell.get("is_date") and \
                 not (32874 <= cell["value"] <= 73415):  # 1990..2100
             problems.append(("SOSPETTO", where_of(node),
                              tr(lang, "kind_anomalous_date"),
@@ -1387,7 +1420,8 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                 problems.append(
                     ("ERRORE", f"{sheet_e}!{where_e}",
                      tr(lang, "kind_broken_ref_in",
-                        what=tr(lang, kind_key)), formula_e, None))
+                        what=tr(lang, kind_key)),
+                     localize_error_tokens(formula_e, lang), None))
     for _i, node in enumerate(sorted(cells)):
         if _i % 4000 == 0:
             _prog(0.90 + 0.03 * _i / _total)
@@ -1452,6 +1486,9 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
     joined_tokens = set(re.findall(r"[A-Za-z_][\w.]*", joined))
     for name in sorted(named):
         if name.startswith("_xlnm"):
+            continue
+        if not extra.get("include_globals", True) and \
+                name not in joined_tokens:
             continue
         content = named[name] or ""
         if "#REF" in content or "#RIF" in content or content.startswith("Err:"):
@@ -1584,7 +1621,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                         r1, c1, r2, c2):
                 content_n += 1
                 if not cell["error"] and cell["type"] in (
-                        "VALUE", "FORMULA"):
+                        "VALUE", "FORMULA") and cell["text"].strip():
                     vals.append(cell["value"])
             if len(vals) >= 5 and content_n and \
                     len(vals) >= 0.8 * content_n and \
@@ -1643,7 +1680,85 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                 earlier=a.get("formula")),
                              node_b))
     _prog(1.0)
-    return problems
+    return _dedupe_problems(problems, cells, lang)
+
+
+_ERROR_TOKENS = {
+    "it": {"#REF!": "#RIF!", "#VALUE!": "#VALORE!", "#NAME?": "#NOME?",
+           "#N/A": "#N/D"},
+    "fr": {"#VALUE!": "#VALEUR!", "#NAME?": "#NOM?", "#NUM!": "#NOMBRE!"},
+    "es": {"#REF!": "#¡REF!", "#VALUE!": "#¡VALOR!",
+           "#NAME?": "#¿NOMBRE?", "#NUM!": "#¡NUM!"},
+    "de": {"#REF!": "#BEZUG!", "#VALUE!": "#WERT!", "#N/A": "#NV"},
+}
+
+
+def localize_error_tokens(formula, lang):
+    out = formula or ""
+    for en, loc in _ERROR_TOKENS.get(lang, {}).items():
+        out = out.replace(en, loc)
+    return out
+
+
+def _dedupe_problems(problems, cells, lang):
+    """One finding per problem, highest severity wins.
+
+    Error cells are already shown once as root cause / propagated
+    rows: drop their duplicate flat findings (error value, broken
+    ref, division, size mismatch, self-include). Same for
+    division+empty-ref, no-ref+constant, and defined names
+    reported both as empty/external/shadowed and unused.
+    """
+    def kind_is(prob, key):
+        return prob[2] == tr(lang, key) or \
+            prob[2].startswith(tr(lang, key))
+    by_node = defaultdict(list)
+    for p in problems:
+        if p[4] is not None:
+            by_node[p[4]].append(p)
+    drop = set()
+    for node, ps in by_node.items():
+        kinds = [p[2] for p in ps]
+        is_err = bool(cells.get(node, {}).get("error"))
+        for p in ps:
+            if is_err and (kind_is(p, "kind_error_value") or
+                           kind_is(p, "kind_broken_ref_formula") or
+                           kind_is(p, "kind_division_empty_zero") or
+                           kind_is(p, "kind_size_mismatch") or
+                           kind_is(p, "kind_self_include") or
+                           kind_is(p, "kind_index_out_of_range")):
+                drop.add(id(p))
+            if kind_is(p, "kind_empty_cell_ref") and any(
+                    kind_is(q, "kind_division_empty_zero") for q in ps):
+                drop.add(id(p))
+            if kind_is(p, "kind_magic_number") and any(
+                    kind_is(q, "kind_no_ref_formula") for q in ps):
+                drop.add(id(p))
+    # defined names: one finding per name, most severe
+    named_keys = ("kind_named_broken", "kind_named_external",
+                  "kind_local_shadows", "kind_named_empty",
+                  "kind_named_unused")
+    by_name = defaultdict(list)
+    for p in problems:
+        if p[4] is None and any(kind_is(p, k) for k in named_keys):
+            by_name[p[1]].append(p)
+    for name, ps in by_name.items():
+        if len(ps) > 1:
+            order = {"ERRORE": 0, "COLLEGAMENTO": 0, "SOSPETTO": 1,
+                     "INFO": 2}
+            ps_sorted = sorted(ps, key=lambda p: order.get(p[0], 3))
+            for p in ps_sorted[1:]:
+                drop.add(id(p))
+    out, seen = [], set()
+    for p in problems:
+        if id(p) in drop:
+            continue
+        key = (p[0], p[1], p[2], p[3])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(p)
+    return out
 
 
 def _cells_in_range(cells, sheet, r1, c1, r2, c2):
@@ -1871,7 +1986,10 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
 
     def describe(node):
         cell = cells[node]
-        extra = reasons.get(node, [])
+        extra = list(reasons.get(node, []))
+        if "#REF" in (cell["formula"] or "") and \
+                tr(lang, "kind_broken_ref_formula") not in extra:
+            extra.append(tr(lang, "kind_broken_ref_formula"))
         tag = f"  [{'; '.join(extra)}]" if extra else ""
         formula = display_formula(cell)
         if len(formula) > 55:  # the whole formula stays in the export
@@ -1883,7 +2001,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
               "text": tr(lang, "errors_by_cause", errors=len(errors),
                          roots=len(root_comps))}]
     def blank(cat):
-        lines.append({"cat": cat, "node": None, "section": "", "text": ""})
+        lines.append({"cat": cat, "node": None, "section": "blank", "text": ""})
 
     propagated = {n for n in errors if comp_of[n] not in root_set}
     _children = defaultdict(list)
@@ -1902,10 +2020,15 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
         # child arrows aligned under the first letter of the cause's
         # cell reference (after "[CAUSE] "), in every language
         indent = " " * (len(label) + 4)
+        _cause_idx = len(lines)
         lines.append({"cat": "ERRORE", "node": comp[0], "section": "",
+                      "where": " <-> ".join(where_of(n) for n in comp),
+                      "category": "formulas",
                       "text": f"[{label}] " + " <-> ".join(describe(n) for n in comp)})
         for steps, n in _children.get(i, []):
             lines.append({"cat": "ERRORE", "node": n, "section": "",
+                          "where": f"→ {where_of(n)}",
+                          "category": "formulas",
                           "text": f"{indent}↳ {tr(lang, 'propagated')} ({steps} "
                                   f"{tr(lang, 'step' if steps == 1 else 'steps')}): "
                                   f"{describe(n)}"})
@@ -1915,14 +2038,16 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
             shown = ", ".join(where_of(n) for n in first_down)
             more = tr(lang, "and_more", n=n_down - 6) \
                 if n_down > 6 else ""
-            lines.append({"cat": "ERRORE", "node": comp[0], "section": "",
-                          "text": f"{indent}↳ {tr(lang, 'downstream_no_error')}: "
-                                  f"{shown}{more}"})
+            # downstream impact integrated in the cause row,
+            # not a separate counted finding
+            lines[_cause_idx]["text"] += (
+                f"  [{tr(lang, 'downstream_no_error')}: {shown}{more}]")
 
     for prob in problems:
         sev, where, kind, detail, node = prob[:5]
         if node is None and sev in ("ERRORE", "COLLEGAMENTO"):
             lines.append({"cat": "ERRORE", "node": None, "section": "",
+                          "where": where,
                           "category": _category_for(kind, lang),
                           "action": _action_for(kind, lang),
                           "text": f"[{tr(lang, 'cause')}] {where} — "
@@ -1959,6 +2084,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
                 suffix = tr(lang, "downstream_suffix", n=n_down,
                             shown=shown, more=more)
         lines.append({"cat": sev, "node": node, "section": "",
+                      "where": where,
                       "cells": prob_cells,
                       "category": _category_for(kind, lang),
                       "action": _action_for(kind, lang),
@@ -2016,6 +2142,13 @@ def structured_rows(cells, named, hidden, extra=None, lang="it",
             frontier, depth = nxt, depth + 1
         return found
 
+    # error cells deduped from flat problems still get a row
+    _covered_err = {p[4] for p in problems if p[4] in errors}
+    problems = list(problems) + [
+        ("ERRORE", where_of(n), tr(lang, "kind_error_value"),
+         f"{cells[n]['text']}  {tr(lang, 'formula_label')}: "
+         f"{display_formula(cells[n]) or '-'}", n)
+        for n in sorted(errors - _covered_err)]
     rows = []
     for _i, prob in enumerate(problems):
         if _i % 4000 == 0:
@@ -2202,12 +2335,20 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
             (max(c for _, c in pts) - min(c for _, c in pts) + 1)
         if area >= 10000 and area > 20 * len(pts):
             found = True
-            node = (s, max(r for r, _ in pts), max(c for _, c in pts))
+            # farthest real cell from the bulk: the one stretching
+            # the used area (clickable)
+            rs = sorted(r for r, _ in pts)
+            cs = sorted(c for _, c in pts)
+            med_r, med_c = rs[len(rs) // 2], cs[len(cs) // 2]
+            far_r, far_c = max(pts, key=lambda p: abs(p[0] - med_r)
+                               + abs(p[1] - med_c))
+            node = (s, far_r, far_c)
             lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": node,
                           "section": "",
-                          "text": f"{s} — " + tr(
+                          "text": f"{where_of(node)} — " + tr(
                               lang, "perf_used_area", sheet=s,
-                              area=area, n=len(pts))})
+                              area=area, n=len(pts)) +
+                          f" [{where_of(node)}]"})
     # direct formatting on empty cells (extra from extraction)
     for s, (n, first) in sorted(
             ((extra or {}).get("formatting_empty") or {}).items()):

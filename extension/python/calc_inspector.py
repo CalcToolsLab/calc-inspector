@@ -101,6 +101,9 @@ def extract(doc, only_sheet=None, progress=None):
 
 
 def _extract_gen(doc, only_sheet=None, progress=None):
+    include_globals = True
+    if isinstance(only_sheet, tuple):
+        only_sheet, include_globals = only_sheet
     """Live Calc document -> pure-core structures.
 
     Cell type comes from queryContentCells (FORMULA=16,
@@ -113,7 +116,7 @@ def _extract_gen(doc, only_sheet=None, progress=None):
              "very_hidden": set(), "cond_formats": [], "validations": [],
              "hidden_inventory": {}, "formatting_beyond": {},
              "cond_rules": [], "unlocked": {}, "invisible": [],
-             "formatting_empty": {}}
+             "formatting_empty": {}, "include_globals": include_globals}
     date_formats = {}
     try:
         number_formats = doc.NumberFormats
@@ -135,13 +138,18 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                 pass
         progress(0, _total[0])
     yield
+    for _hn in doc.Sheets.ElementNames:
+        try:
+            if not doc.Sheets.getByName(_hn).IsVisible:
+                hidden.add(_hn)
+        except Exception:
+            pass
     for name in doc.Sheets.ElementNames:
         if only_sheet and name not in only_sheet:
             continue
         sheet = doc.Sheets.getByName(name)
         yield
         if not sheet.IsVisible:
-            hidden.add(name)
             try:
                 if sheet.IsVeryHidden:
                     extra["very_hidden"].add(name)
@@ -187,12 +195,15 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                                 formula1 = val or ""
                             else:
                                 style = val or ""
-                        ops = {0: "=", 1: "<", 2: ">", 3: "<=",
-                               4: ">=", 5: "<>",
+                        ops = {1: "=", 2: "<>", 3: ">", 4: ">=",
+                               5: "<", 6: "<=",
                                "EQUAL": "=", "NOT_EQUAL": "<>",
                                "GREATER": ">", "GREATER_EQUAL": ">=",
                                "LESS": "<", "LESS_EQUAL": "<="}
-                        op_key = getattr(operator, "value", operator)
+                        op_key = str(operator).rsplit(".", 1)[-1] \
+                            .rsplit(":", 1)[-1].strip().upper()
+                        if op_key not in ops:
+                            op_key = getattr(operator, "value", operator)
                         if formula1 and not formula1[0] in "<>=" and \
                                 op_key in ops:
                             formula1 = ops[op_key] + formula1
@@ -206,6 +217,7 @@ def _extract_gen(doc, only_sheet=None, progress=None):
             pass
         formula_pos = _positions(sheet, 16)
         text_pos = _positions(sheet, 4)
+        date_pos = _positions(sheet, 2)
         # formulas in bulk per range (getFormulaArray), with
         # per-cell fallback if the bulk read does not respond
         bulk_formulas = {}
@@ -279,9 +291,12 @@ def _extract_gen(doc, only_sheet=None, progress=None):
             # a single UNO call for the basic properties
             try:
                 (text, value, error, merged, validation,
-                 num_fmt) = cell.getPropertyValues(
+                 num_fmt, char_hidden, char_c, back_c,
+                 transp) = cell.getPropertyValues(
                     ("String", "Value", "Error", "IsMerged",
-                     "Validation", "NumberFormat"))
+                     "Validation", "NumberFormat", "CharHidden",
+                     "CharColor", "CellBackColor",
+                     "IsCellBackgroundTransparent"))
             except Exception:
                 text, value, error = cell.String, cell.Value, cell.Error
                 try:
@@ -296,6 +311,22 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                     num_fmt = cell.NumberFormat
                 except Exception:
                     num_fmt = None
+                char_hidden, char_c, back_c, transp = \
+                    False, -1, -1, True
+            if text is None:
+                try: text = cell.String
+                except Exception: text = ""
+            if value is None or (value == 0 and text and
+                                 text.strip() not in ("0", "0,0", "0.0")
+                                 and (r, c) not in text_pos):
+                try: value = cell.Value
+                except Exception: value = value or 0
+            if merged is None:
+                try: merged = bool(cell.IsMerged)
+                except Exception: merged = False
+            if num_fmt is None:
+                try: num_fmt = cell.NumberFormat
+                except Exception: num_fmt = None
             if not error and (r, c) in formula_pos:
                 # getPropertyValues can return Error=None even
                 # for error cells: re-read the single property
@@ -322,7 +353,15 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                 formula_local = cell.FormulaLocal if formula else None
             except Exception:
                 formula_local = None
-            is_date = False
+            if formula and len(formula) <= 300 and formula_local \
+                    and len(formula_local) > 300:
+                try:
+                    _full = cell.Formula
+                    if _full and len(_full) > len(formula):
+                        formula = _full
+                except Exception:
+                    pass
+            is_date = (r, c) in date_pos and not formula
             if number_formats is not None and not formula and \
                     (r, c) not in text_pos and num_fmt is not None:
                 try:
@@ -330,15 +369,23 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                         fmt = number_formats.getByKey(num_fmt).FormatString
                         date_formats[num_fmt] = bool(
                             re.search(r"[YMD]", fmt)) and ":" not in fmt
-                    is_date = date_formats[num_fmt]
+                    is_date = is_date or date_formats[num_fmt]
                 except Exception:
                     pass
             try:
                 if validation is not None and \
                         str(validation.Type) not in ("ANY", "0"):
+                    _vf = getattr(validation, "Formula1", "") or ""
+                    _vop = str(getattr(validation, "Operator", "")) \
+                        .rsplit(".", 1)[-1].strip().upper()
+                    _vops = {"EQUAL": "=", "NOT_EQUAL": "<>",
+                             "GREATER": ">", "GREATER_EQUAL": ">=",
+                             "LESS": "<", "LESS_EQUAL": "<="}
+                    if _vf and _vf[0] not in "<>=" and _vop in _vops:
+                        _vf = _vops[_vop] + _vf
                     extra["validations"].append(
-                        (name, f"{chr(65 + c) if c < 26 else ''}{r + 1}",
-                         getattr(validation, "Formula1", "") or ""))
+                        (name, f"{inspector_core.col_name(c)}{r + 1}",
+                         _vf))
             except Exception:
                 pass
             info = {
@@ -365,20 +412,29 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                         name, {"cells": [], "formulas": []})
                     unl["formulas" if formula else "cells"].append(
                         (name, r, c))
-            if (text or "").strip() and _is_formatted(r, c):
+            # Invisible check on every content cell: the old gate
+            # queryContentCells(32|64|256) returns no ranges in
+            # LibreOffice (verified headless 30 Dec 2026), so it
+            # silently disabled this check. Colour/hidden props
+            # ride in the batch call above: no extra UNO call.
+            if True:
                 reason, fmt = None, ""
-                try:
-                    (char_hidden, char_c, back_c, transp) = \
-                        cell.getPropertyValues(
-                            ("CharHidden", "CharColor", "CellBackColor",
-                             "IsCellBackgroundTransparent"))
-                except Exception:
-                    char_hidden, char_c, back_c, transp = \
-                        False, -1, -1, True
+                # batch can return None per property (CharHidden
+                # verified): re-read only the missing ones
+                if char_hidden is None:
+                    try: char_hidden = bool(cell.CharHidden)
+                    except Exception: char_hidden = False
+                if char_c is None:
+                    try: char_c = cell.CharColor
+                    except Exception: char_c = -1
+                if back_c is None:
+                    try: back_c = cell.CellBackColor
+                    except Exception: back_c = -1
+                if transp is None:
                     try:
-                        char_hidden = bool(cell.CharHidden)
-                    except Exception:
-                        pass
+                        transp = bool(
+                            cell.IsCellBackgroundTransparent)
+                    except Exception: transp = True
                 if char_hidden:
                     reason = "hidden"
                 if reason is None:
@@ -397,8 +453,9 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                             fmt_cache[num_fmt] = number_formats.getByKey(
                                 num_fmt).FormatString or ""
                         fmt = fmt_cache[num_fmt]
-                        sections = [re.sub(r'"[^"]*"', "", s).strip()
-                                    for s in fmt.split(";")]
+                        sections = [re.sub(
+                            r'\[[^\]]*\]|"[^"]*"', "", s).strip()
+                            for s in fmt.split(";")]
                         if len(sections) >= 2 and not any(sections):
                             reason = "format"
                     except Exception:
@@ -1119,6 +1176,21 @@ class _Dialog:
                 ctrl = self.dialog.getControl(name)
                 ctrl.setPosSize(x, btn_y, w, ctrl.PosSize.Height, 15)
                 x += w + gap
+            # repaint whole window: resize artefacts otherwise stay
+            try:
+                rect = uno.createUnoStruct(
+                    "com.sun.star.awt.Rectangle")
+                rect.X, rect.Y = 0, 0
+                rect.Width, rect.Height = width, height
+                peer = self.dialog.getPeer()
+                if peer is not None:
+                    peer.invalidate(rect)
+                if getattr(self, "grid", None):
+                    gpeer = self.grid.getPeer()
+                    if gpeer is not None:
+                        gpeer.invalidate(rect)
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -1184,14 +1256,18 @@ class _Dialog:
                 data.removeRow(0)
             self._grid_map = []
             shown = 0
+            total_rows = sum(1 for l in self.lines
+                             if l["text"].strip() and l.get("section")
+                             not in ("other", "total", "header",
+                                     "blank"))
             for idx, line in enumerate(self.lines):
+                if not line["text"].strip() or \
+                        line.get("section") in ("other", "total",
+                                                "header", "blank"):
+                    continue
                 if shown >= 5000:
                     break
                 shown += 1
-                if not line["text"].strip() or \
-                        line.get("section") in ("other", "total",
-                                                "header"):
-                    continue
                 self._grid_map.append(idx)
                 text = line["text"]
                 cat = line.get("cat", "")
@@ -1208,8 +1284,12 @@ class _Dialog:
                     parts = clean.split(" ", 1)
                     where = parts[0]
                     rest = parts[1] if len(parts) > 1 else ""
-                data.addRow("", (cat_label(self.lang, cat), where,
+                data.addRow("", (cat_label(self.lang, cat),
+                                 line.get("where") or where,
                                  rest or text))
+            self._grid_notice = tr(
+                self.lang, "grid_truncated", shown=shown,
+                total=total_rows) if total_rows > shown else ""
             return True
         except Exception:
             return False
@@ -1497,7 +1577,7 @@ class _Dialog:
             lst.addItems(tuple(line["text"] for line in self.lines), 0)
         self._fill_grid()
         visible = [l for l in all_lines[1:]
-                   if l.get("section", "") == ""
+                   if l.get("section", "") == "" and l["text"].strip()
                    and (not category or l.get("category") in category)]
         counts = {cat: sum(1 for l in visible if l["cat"] == cat)
                   for cat in ("ERRORE", "SOSPETTO", "INFO")}
@@ -1593,7 +1673,8 @@ class _Dialog:
                     where = parts[0]
                     rest = parts[1] if len(parts) > 1 else ""
                 rows.append((cat_label(self.lang, line.get("cat", "")),
-                             where, rest or text, line.get("cat", "")))
+                             line.get("where") or where,
+                             rest or text, line.get("cat", "")))
             fills = {"ERRORE": 0xFCE4E4, "SOSPETTO": 0xFFF2CC,
                      "INFO": 0xEDEDED, "PRESTAZIONI": 0xE2EFDA}
             for r, row in enumerate(rows, 1):
@@ -1657,6 +1738,19 @@ class _Dialog:
                     line = self.lines[pos]
                     sheet_name, r, c = line["node"]
                     sheet = self.doc.Sheets.getByName(sheet_name)
+                    try:
+                        sheet_visible = bool(sheet.IsVisible)
+                    except Exception:
+                        sheet_visible = True
+                    if not sheet_visible:
+                        cell_ref = (f"{sheet_name}!"
+                                    f"{inspector_core.col_name(c)}"
+                                    f"{r + 1}")
+                        if not _confirm_hidden_sheet(
+                                self.ctx, self.lang, cell_ref,
+                                sheet_name):
+                            return
+                        sheet.IsVisible = True
                     controller = self.doc.CurrentController
                     controller.setActiveSheet(sheet)
                     multi = line.get("cells") or []
@@ -1891,10 +1985,12 @@ def _choose_categories(owner):
 
 
 def _choose_analysis_scope(ctx, lang, doc, preselected=None):
-    """Sheets to analyse: set of names, empty=all, None=cancel."""
+    """(sheets, include_global_names); sheets empty=all, None=cancel."""
+    pre_sheets, pre_globals = (preselected if isinstance(
+        preselected, tuple) else (preselected, None))
     names = list(doc.Sheets.ElementNames)
     if len(names) <= 1:
-        return set()
+        return (set(), True)
     smgr = ctx.ServiceManager
     model = smgr.createInstanceWithContext(
         "com.sun.star.awt.UnoControlDialogModel", ctx)
@@ -1923,11 +2019,19 @@ def _choose_analysis_scope(ctx, lang, doc, preselected=None):
     allchk = model.createInstance(
         "com.sun.star.awt.UnoControlCheckBoxModel")
     allchk.PositionX, allchk.PositionY = 12, 52
-    allchk.Width, allchk.Height = 206, 14
+    allchk.Width, allchk.Height = 104, 14
     allchk.Label = tr(lang, "all_sheets")
     allchk.FontWeight = 150
-    allchk.State = 1 if not preselected else 0
+    allchk.State = 1 if not pre_sheets else 0
     model.insertByName("chkAll", allchk)
+    nameschk = model.createInstance(
+        "com.sun.star.awt.UnoControlCheckBoxModel")
+    nameschk.PositionX, nameschk.PositionY = 120, 52
+    nameschk.Width, nameschk.Height = 98, 14
+    nameschk.Label = tr(lang, "include_global_names")
+    nameschk.State = 1 if (pre_globals if pre_globals is not None
+                           else not pre_sheets) else 0
+    model.insertByName("chkNames", nameschk)
     lst = model.createInstance("com.sun.star.awt.UnoControlListBoxModel")
     lst.PositionX, lst.PositionY = 12, 70
     lst.Width, lst.Height = 206, 82
@@ -1956,7 +2060,7 @@ def _choose_analysis_scope(ctx, lang, doc, preselected=None):
     box = dialog.getControl("lstSheets")
     box.addItems(tuple(names), 0)
     selected = tuple(i for i, n in enumerate(names)
-                     if not preselected or n in preselected)
+                     if not pre_sheets or n in pre_sheets)
     box.selectItemsPos(selected, True)
     try:
         area = toolkit.getWorkArea()
@@ -1966,29 +2070,37 @@ def _choose_analysis_scope(ctx, lang, doc, preselected=None):
                           0, 0, 3)
     except Exception:
         pass
-    busy = {"on": False}
+    busy = {"on": False, "names_touched": pre_globals is not None}
     class _Sync(unohelper.Base, XItemListener):
         def itemStateChanged(self, event):
             if busy["on"]:
                 return
             busy["on"] = True
             try:
-                if event.Source is dialog.getControl("chkAll") or \
-                        getattr(event.Source.Model, "Label", "") == \
-                        tr(lang, "all_sheets"):
+                label_src = getattr(event.Source.Model, "Label", "")
+                if label_src == tr(lang, "include_global_names"):
+                    busy["names_touched"] = True
+                elif label_src == tr(lang, "all_sheets"):
                     if dialog.getControl("chkAll").State == 1:
                         box.selectItemsPos(tuple(range(len(names))), True)
                     else:
                         box.selectItemsPos(tuple(range(len(names))), False)
+                    if not busy["names_touched"]:
+                        dialog.getControl("chkNames").State = \
+                            dialog.getControl("chkAll").State
                 else:
                     dialog.getControl("chkAll").State = 1 if \
                         len(box.getSelectedItemsPos()) == len(names) else 0
+                    if not busy["names_touched"]:
+                        dialog.getControl("chkNames").State = \
+                            dialog.getControl("chkAll").State
             finally:
                 busy["on"] = False
         def disposing(self, event):
             pass
     sync = _Sync()
     dialog.getControl("chkAll").addItemListener(sync)
+    dialog.getControl("chkNames").addItemListener(sync)
     box.addItemListener(sync)
     while True:
         result = dialog.execute()
@@ -2000,8 +2112,10 @@ def _choose_analysis_scope(ctx, lang, doc, preselected=None):
             break
         dialog.getControl("lblWarn").Model.Label = \
             tr(lang, "select_sheet")
+    include_names = dialog.getControl("chkNames").State == 1
     dialog.dispose()
-    return set() if len(chosen) == len(names) else chosen
+    return (set() if len(chosen) == len(names) else chosen,
+            include_names)
 
 
 def _choose_export_scope(ctx, lang):
@@ -2084,6 +2198,47 @@ def _confirm_open(ctx, lang, text):
     toolkit = smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", ctx)
     dialog.createPeer(toolkit, None)
     try:  # centred on screen
+        area = toolkit.getWorkArea()
+        size = dialog.PosSize
+        dialog.setPosSize(area.X + (area.Width - size.Width) // 2,
+                          area.Y + (area.Height - size.Height) // 2,
+                          0, 0, 3)
+    except Exception:
+        pass
+    result = dialog.execute()
+    dialog.dispose()
+    return result == 1
+
+
+def _confirm_hidden_sheet(ctx, lang, cell_ref, sheet_name):
+    """Cell on a hidden sheet: show it (modifies document) or skip."""
+    smgr = ctx.ServiceManager
+    model = smgr.createInstanceWithContext(
+        "com.sun.star.awt.UnoControlDialogModel", ctx)
+    model.Width, model.Height = 260, 66
+    model.Title = tr(lang, "app_name")
+    label = model.createInstance("com.sun.star.awt.UnoControlFixedTextModel")
+    label.PositionX, label.PositionY = 10, 8
+    label.Width, label.Height = 240, 32
+    label.Label = tr(lang, "hidden_sheet_prompt", cell=cell_ref,
+                     sheet=sheet_name)
+    label.MultiLine = True
+    model.insertByName("lbl", label)
+    for name, caption, x, kind in (
+            ("btnShow", tr(lang, "show_sheet"), 108, 1),
+            ("btnKeep", tr(lang, "keep_hidden"), 188, 2)):
+        btn = model.createInstance("com.sun.star.awt.UnoControlButtonModel")
+        btn.PositionX, btn.PositionY = x, 44
+        btn.Width, btn.Height = 72, 16
+        btn.Label = caption
+        btn.PushButtonType = kind
+        model.insertByName(name, btn)
+    dialog = smgr.createInstanceWithContext(
+        "com.sun.star.awt.UnoControlDialog", ctx)
+    dialog.setModel(model)
+    toolkit = smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", ctx)
+    dialog.createPeer(toolkit, None)
+    try:
         area = toolkit.getWorkArea()
         size = dialog.PosSize
         dialog.setPosSize(area.X + (area.Width - size.Width) // 2,
