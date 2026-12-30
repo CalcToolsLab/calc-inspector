@@ -22,7 +22,7 @@ from i18n import cat_label, normalize_lang, tr
 
 NUMBER_RE = re.compile(r"^[+-]?(\d{1,3}([. ]\d{3})+|\d+)(,\d+)?%?$|^[+-]?\d+\.\d+$")
 DATE_TEXT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^\d{1,2}/\d{1,2}/\d{4}$")
-VOLATILE_RE = re.compile(r"\b(INDIRECT|OFFSET|NOW|TODAY|RAND|RANDBETWEEN)\s*\(")
+VOLATILE_RE = re.compile(r"\b(INDIRECT|OFFSET|NOW|TODAY|RAND|RANDBETWEEN|RANDARRAY)\s*\(")
 ERROR_HINT_CODES = {522: "circular_ref"}
 
 # Function names as Calc shows them in Italian: the report always
@@ -40,7 +40,7 @@ FN_IT = {
     "MIN": "MINIMO", "ROUND": "ARROTONDA", "NA": "NON.DISP",
     "FILTER": "FILTRO", "SORT": "ORDINA", "SORTBY": "ORDINA.PER",
     "UNIQUE": "UNICI", "SEQUENCE": "SEQUENZA", "MMULT": "MATR.PRODOTTO",
-    "TRANSPOSE": "MATR.TRASPOSTA",
+    "TRANSPOSE": "MATR.TRASPOSTA", "RANDARRAY": "MATR.CASUALE",
 }
 
 
@@ -180,6 +180,40 @@ def col_index(name):
 def where_of(node):
     sheet, r, c = node
     return f"{sheet}!{col_name(c)}{r + 1}"
+
+
+def is_date_format(fmt, fmt_type=None):
+    """True when a number format is a date (not just a number).
+
+    fmt_type is the UNO NumberFormat Type when available
+    (com.sun.star.util.NumberFormat: DATE=2, TIME=4,
+    DATETIME=6, CURRENCY=8, NUMBER=16; DEFINED=1 may be ORed
+    in): the DATE bit decides, so currency/amount formats are
+    never dates however they are written.
+
+    Without it, parse the format string properly: quoted text,
+    bracket sections ([RED], [$-409], conditions) and escapes
+    are not format codes. The old check searched [YMD] in the
+    raw string, so an amount format with red negatives,
+    [RED]-#.##0,00, matched the D of RED and every negative
+    amount (and 0,00 in the same format) was reported as an
+    anomalous date (point 36).
+    """
+    if isinstance(fmt_type, int) and fmt_type:
+        return bool(fmt_type & 2)
+    if not fmt:
+        return False
+    cleaned = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', " ", fmt)
+    # date codes, English canonical (DD/MM/YYYY) and the
+    # localised spellings some locales expose (GG/MM/AAAA);
+    # a bare M is a month only with a date separator and no
+    # time colon (otherwise it is minutes)
+    if re.search(r"Y{1,4}|A{4}|D{1,4}|G{2,4}", cleaned,
+                 re.IGNORECASE):
+        return True
+    return bool(re.search(r"M{1,4}\s*[/.\-]|[/.\-]\s*M{1,4}",
+                          cleaned, re.IGNORECASE)
+                and ":" not in cleaned)
 
 
 @functools.lru_cache(maxsize=100000)
@@ -1217,10 +1251,12 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                 tcell = cells.get(target)
                 dyn = ("FILTER", "SORT", "SORTBY", "UNIQUE", "SEQUENCE",
                        "TAKE", "DROP", "EXPAND", "HSTACK", "VSTACK",
-                       "MAP", "SCAN", "BYROW", "BYCOL")
-                if not tcell or not tcell["formula"] or not any(
-                        re.search(rf"\b{fn}\s*\(", tcell["formula"])
-                        for fn in dyn):
+                       "MAP", "SCAN", "BYROW", "BYCOL", "RANDARRAY")
+                _tf = (tcell or {}).get("formula") or ""
+                _outer = re.match(
+                    r"^=\s*(" + "|".join(dyn) + r")\s*\(",
+                    _tf.upper())
+                if not tcell or not _tf or not _outer:
                     problems.append(
                         ("SOSPETTO", where, tr(lang, "kind_spill_doubt"),
                          tr(lang, "detail_not_dynamic",
@@ -1415,13 +1451,24 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
     for kind_key, entries in (
             ("cond_format", extra.get("cond_formats") or []),
             ("data_validation", extra.get("validations") or [])):
-        for sheet_e, where_e, formula_e in entries:
+        for entry_e in entries:
+            sheet_e, where_e, formula_e = entry_e[:3]
+            ranges_e = entry_e[3] if len(entry_e) > 3 else None
             if formula_e and ("#REF" in formula_e or "#RIF" in formula_e):
-                problems.append(
-                    ("ERRORE", f"{sheet_e}!{where_e}",
-                     tr(lang, "kind_broken_ref_in",
-                        what=tr(lang, kind_key)),
-                     localize_error_tokens(formula_e, lang), None))
+                where_full = f"{sheet_e}!{where_e}" if where_e else sheet_e
+                if ranges_e and not where_e:
+                    r1, c1, r2, c2 = ranges_e[0]
+                    where_full = (f"{sheet_e}!{col_name(c1)}{r1 + 1}:"
+                                  f"{col_name(c2)}{r2 + 1}")
+                prob_e = ("ERRORE", where_full,
+                          tr(lang, "kind_broken_ref_in",
+                             what=tr(lang, kind_key)),
+                          localize_error_tokens(formula_e, lang), None)
+                if ranges_e:
+                    prob_e = prob_e + (None, [(sheet_e, r1, c1, r2, c2)
+                                              for r1, c1, r2, c2
+                                              in ranges_e])
+                problems.append(prob_e)
     for _i, node in enumerate(sorted(cells)):
         if _i % 4000 == 0:
             _prog(0.90 + 0.03 * _i / _total)
@@ -1508,13 +1555,18 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                  "detail_unlocked_formulas", "SOSPETTO"),
                 ("cells", "kind_unlocked_cells",
                  "detail_unlocked_cells", "INFO")):
-            nodes_u = unl.get(key_u) or []
+            nodes_u = sorted(unl.get(key_u) or [])
             if nodes_u:
+                where_u = where_of(nodes_u[0]) + (
+                    f" +{len(nodes_u) - 1}" if len(nodes_u) > 1 else "")
+                shown_u = ", ".join(where_of(n) for n in nodes_u[:12])
+                if len(nodes_u) > 12:
+                    shown_u += tr(lang, "and_more",
+                                  n=len(nodes_u) - 12)
                 problems.append(
-                    (sev_u, sheet_u, tr(lang, kind_u),
-                     tr(lang, detail_u, n=len(nodes_u),
-                        cells=", ".join(where_of(n) for n in nodes_u[:6])),
-                     nodes_u[0]))
+                    (sev_u, where_u, tr(lang, kind_u),
+                     tr(lang, detail_u, n=len(nodes_u), cells=shown_u),
+                     nodes_u[0], list(nodes_u)))
     # ---------- Invisible cells ----------
     # extra["invisible"]: [(node, reason, text, fmt)], reason in
     # {"color", "format", "hidden"}; content cells only.
@@ -1531,19 +1583,50 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
 
     # ---------- Hidden inventory / formatting beyond the data ----------
     for sheet_i, inv in sorted((extra.get("hidden_inventory") or {}).items()):
-        mr, fr, mc, fc, first = inv
+        mr, fr, mc, fc, first = inv[:5]
+        rows_i = inv[5] if len(inv) > 5 else []
+        cols_i = inv[6] if len(inv) > 6 else []
         if mr or fr or mc or fc:
+            detail_i = tr(lang, "detail_hidden_inventory",
+                          mr=mr, fr=fr, mc=mc, fc=fc)
+            parts_i = []
+            if rows_i:
+                parts_i.append(tr(lang, "hidden_rows", rows=", ".join(
+                    str(r + 1) for r in rows_i[:10]) + (
+                    tr(lang, "and_more", n=len(rows_i) - 10)
+                    if len(rows_i) > 10 else "")))
+            if cols_i:
+                parts_i.append(tr(lang, "hidden_cols", cols=", ".join(
+                    col_name(c) for c in cols_i[:10]) + (
+                    tr(lang, "and_more", n=len(cols_i) - 10)
+                    if len(cols_i) > 10 else "")))
+            if parts_i:
+                detail_i += " — " + "; ".join(parts_i)
+            where_i = where_of(first) if first else sheet_i
             problems.append(
-                ("INFO", sheet_i, tr(lang, "kind_hidden_inventory"),
-                 tr(lang, "detail_hidden_inventory", mr=mr, fr=fr, mc=mc, fc=fc),
-                 first))
+                ("INFO", where_i, tr(lang, "kind_hidden_inventory"),
+                 detail_i, first))
     for sheet_f, fb in sorted((extra.get("formatting_beyond") or {}).items()):
-        n, max_r, max_c, first = fb
+        n, max_r, max_c, first = fb[:4]
+        origins = fb[4] if len(fb) > 4 else []
         if n:
+            detail_f = tr(lang, "detail_formatting_beyond", n=n,
+                          where=f"{col_name(max_c)}{max_r + 1}")
+            for kind_o, det_o, n_o, r1_o, c1_o, r2_o, c2_o in origins:
+                rng_o = (f"{col_name(c1_o)}{r1_o + 1}:"
+                         f"{col_name(c2_o)}{r2_o + 1}")
+                if kind_o == "style":
+                    detail_f += " — " + tr(
+                        lang, "fmt_origin_style", n=n_o, rng=rng_o,
+                        style=det_o)
+                else:
+                    detail_f += " — " + tr(
+                        lang, "fmt_origin_direct", n=n_o, rng=rng_o,
+                        props=det_o)
             problems.append(
-                ("SOSPETTO", sheet_f, tr(lang, "kind_formatting_beyond"),
-                 tr(lang, "detail_formatting_beyond", n=n,
-                    where=f"{col_name(max_c)}{max_r + 1}"), first))
+                ("SOSPETTO", where_of(first) if first else sheet_f,
+                 tr(lang, "kind_formatting_beyond"),
+                 detail_f, first))
     _prog(0.98)
     # ---------- Conditional formatting rule analysis ----------
     rules = extra.get("cond_rules") or []
@@ -1557,13 +1640,15 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
             if area > 100000:
                 problems.append(("SOSPETTO", rng, tr(lang, "kind_cond_huge"),
                                  tr(lang, "detail_cond", rng=rng,
-                                    detail=tr(lang, "detail_cond_cells", area=area)), node_r))
+                                    detail=tr(lang, "detail_cond_cells", area=area)), node_r,
+                                 None, [(sheet_r, r1, c1, r2, c2)]))
             content = _count_in_range(cells, sheet_r, r1, c1, r2, c2)
             if area >= 100 and content < 0.05 * area:
                 problems.append(("SOSPETTO", rng, tr(lang, "kind_cond_empty"),
                                  tr(lang, "detail_cond", rng=rng,
                                     detail=tr(lang, "detail_cond_content", content=content, area=area)),
-                                 node_r))
+                                 node_r, None,
+                                 [(sheet_r, r1, c1, r2, c2)]))
     for i, j in _cond_candidate_pairs(rules, expand=1):
         a, b = rules[i], rules[j]
         if True:
@@ -1574,6 +1659,8 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                 and abs(ra[2] - rb[0]) == 1) or \
                                (ra[0] == rb[0] and ra[2] == rb[2]
                                 and abs(ra[3] - rb[1]) == 1)
+                    pair_ranges = [(a.get("sheet", ""), ra[0], ra[1], ra[2], ra[3]),
+                                   (b.get("sheet", ""), rb[0], rb[1], rb[2], rb[3])]
                     rng = f"{a.get('sheet','')}.{col_name(ra[1])}{ra[0]+1}"
                     node_r = (a.get("sheet", ""), ra[0], ra[1])
                     if same and (a.get("formula"), a.get("style")) != \
@@ -1586,14 +1673,14 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                  tr(lang, "kind_cond_overlap"),
                                  tr(lang, "detail_cond", rng=rng,
                                     detail=tr(lang, "detail_cond_overlap")),
-                                 node_r))
+                                 node_r, None, pair_ranges))
                         elif rel == "disjoint":
                             problems.append(
                                 ("INFO", rng,
                                  tr(lang, "kind_cond_complementary_same"),
                                  tr(lang, "detail_cond", rng=rng,
                                     detail=tr(lang, "detail_cond_disjoint")),
-                                 node_r))
+                                 node_r, None, pair_ranges))
                     elif adjacent and a.get("formula") == b.get("formula") \
                             and a.get("style") == b.get("style"):
                         merged = (f"{a.get('sheet','')}."
@@ -1607,7 +1694,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                              tr(lang, "detail_cond", rng=rng,
                                 detail=tr(lang, "detail_cond_adjacent",
                                           merged=merged)),
-                             node_r))
+                             node_r, None, pair_ranges))
     # rules never true on current data: simple numeric conditions
     # and comparable numeric values only, cautious about false
     # positives (at least 5 values, coverage >=80% of content).
@@ -1634,7 +1721,8 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                      tr(lang, "detail_cond_never_true",
                         formula=rule.get("formula"), rng=rng,
                         n=len(vals)),
-                     (rule.get("sheet", ""), min(r1, r2), min(c1, c2))))
+                     (rule.get("sheet", ""), min(r1, r2), min(c1, c2)), None,
+                     [(rule.get("sheet", ""), r1, c1, r2, c2)]))
     # shadowed by a higher-priority rule / suspicious order: list
     # order is priority order (first = highest). Identical ranges
     # already handled above: here only partial/contained overlaps.
@@ -1670,7 +1758,9 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                              tr(lang, "detail_cond_shadowed",
                                 formula=b.get("formula"), rng=rng_b,
                                 earlier=a.get("formula")),
-                             node_b))
+                             node_b, None,
+                             [(a.get("sheet", ""), ra[0], ra[1], ra[2], ra[3]),
+                              (b.get("sheet", ""), rb[0], rb[1], rb[2], rb[3])]))
                     else:
                         problems.append(
                             ("SOSPETTO", rng_b,
@@ -1678,9 +1768,11 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                              tr(lang, "detail_cond_priority",
                                 formula=b.get("formula"), rng=rng_b,
                                 earlier=a.get("formula")),
-                             node_b))
+                             node_b, None,
+                             [(a.get("sheet", ""), ra[0], ra[1], ra[2], ra[3]),
+                              (b.get("sheet", ""), rb[0], rb[1], rb[2], rb[3])]))
     _prog(1.0)
-    return _dedupe_problems(problems, cells, lang)
+    return _dedupe_problems(problems, cells, lang, named)
 
 
 _ERROR_TOKENS = {
@@ -1700,7 +1792,7 @@ def localize_error_tokens(formula, lang):
     return out
 
 
-def _dedupe_problems(problems, cells, lang):
+def _dedupe_problems(problems, cells, lang, named=None):
     """One finding per problem, highest severity wins.
 
     Error cells are already shown once as root cause / propagated
@@ -1710,8 +1802,18 @@ def _dedupe_problems(problems, cells, lang):
     reported both as empty/external/shadowed and unused.
     """
     def kind_is(prob, key):
-        return prob[2] == tr(lang, key) or \
-            prob[2].startswith(tr(lang, key))
+        template = tr(lang, key)
+        if prob[2] == template or prob[2].startswith(template):
+            return True
+        # templated kinds ("{fn} out of range"): match the fixed
+        # suffix after the placeholder, not the raw template
+        if "{" in template:
+            prefix = template.split("{", 1)[0]
+            suffix = template.rsplit("}", 1)[-1]
+            return (not prefix or prob[2].startswith(prefix)) and \
+                (not suffix or prob[2].endswith(suffix)) and \
+                bool(prefix or suffix)
+        return False
     by_node = defaultdict(list)
     for p in problems:
         if p[4] is not None:
@@ -1726,10 +1828,14 @@ def _dedupe_problems(problems, cells, lang):
                            kind_is(p, "kind_division_empty_zero") or
                            kind_is(p, "kind_size_mismatch") or
                            kind_is(p, "kind_self_include") or
-                           kind_is(p, "kind_index_out_of_range")):
+                           kind_is(p, "kind_index_out_of_range") or
+                           kind_is(p, "kind_spill_doubt")):
                 drop.add(id(p))
             if kind_is(p, "kind_empty_cell_ref") and any(
                     kind_is(q, "kind_division_empty_zero") for q in ps):
+                drop.add(id(p))
+            if kind_is(p, "kind_volatile_fn") and \
+                    _downstream(cells, named or {}, {node}):
                 drop.add(id(p))
             if kind_is(p, "kind_magic_number") and any(
                     kind_is(q, "kind_no_ref_formula") for q in ps):
@@ -1987,6 +2093,30 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
     def describe(node):
         cell = cells[node]
         extra = list(reasons.get(node, []))
+        # cause notes on the row itself (22/23), not only tooltip
+        if cell.get("error") == 522 and \
+                tr(lang, "circular_ref") not in extra:
+            extra.append(tr(lang, "circular_ref"))
+        for _m in re.finditer(
+                r"(?<![\w$.'])(\$?(?:'[^']+'|[A-Za-z_][\w.]*)\.)?"
+                r"\$?([A-Z]{1,3})\$?(\d+)#",
+                _strip_strings(cell.get("formula") or "")):
+            _ts = (_m.group(1) or "").rstrip(".").strip("$'") or node[0]
+            _tc = cells.get((_ts, int(_m.group(3)) - 1,
+                             col_index(_m.group(2))))
+            if _tc and re.search(
+                    r"\b(FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|TAKE|DROP|"
+                    r"EXPAND|HSTACK|VSTACK|MAP|SCAN|BYROW|BYCOL|"
+                    r"RANDARRAY)\s*\(", _tc.get("formula") or ""):
+                if tr(lang, "spill_valid_note") not in extra:
+                    extra.append(tr(lang, "spill_valid_note"))
+        _txt = (cell.get("text") or "").upper()
+        if any(k in _txt for k in ("#NAME?", "#NOME?", "#NOM?",
+                                   "#¿NOMBRE?", "#NOMBRE?")) and \
+                re.search(r"[A-Za-z_][\w.]*\s*\(",
+                          cell.get("formula") or "") and \
+                tr(lang, "unknown_function") not in extra:
+            extra.append(tr(lang, "unknown_function"))
         if "#REF" in (cell["formula"] or "") and \
                 tr(lang, "kind_broken_ref_formula") not in extra:
             extra.append(tr(lang, "kind_broken_ref_formula"))
@@ -2048,6 +2178,8 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
         if node is None and sev in ("ERRORE", "COLLEGAMENTO"):
             lines.append({"cat": "ERRORE", "node": None, "section": "",
                           "where": where,
+                          "cells": prob[5] if len(prob) > 5 else None,
+                          "ranges": prob[6] if len(prob) > 6 else None,
                           "category": _category_for(kind, lang),
                           "action": _action_for(kind, lang),
                           "text": f"[{tr(lang, 'cause')}] {where} — "
@@ -2071,6 +2203,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
             _prog(0.87 + 0.13 * _i / max(1, len(_others_sorted)))
         sev, where, kind, detail, node = prob[:5]
         prob_cells = prob[5] if len(prob) > 5 else None
+        prob_ranges = prob[6] if len(prob) > 6 else None
         if prev_sev is not None and sev != prev_sev:
             blank(sev)
         prev_sev = sev
@@ -2086,6 +2219,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
         lines.append({"cat": sev, "node": node, "section": "",
                       "where": where,
                       "cells": prob_cells,
+                      "ranges": prob_ranges,
                       "category": _category_for(kind, lang),
                       "action": _action_for(kind, lang),
                       "text": f"[{cat_label(lang, sev)}] {where} — "
@@ -2144,8 +2278,19 @@ def structured_rows(cells, named, hidden, extra=None, lang="it",
 
     # error cells deduped from flat problems still get a row
     _covered_err = {p[4] for p in problems if p[4] in errors}
+    def _export_kind(n):
+        kind = tr(lang, "kind_error_value")
+        if cells[n].get("error") == 522:
+            kind += f" ({tr(lang, 'circular_ref')})"
+        _txt = (cells[n].get("text") or "").upper()
+        if any(k in _txt for k in ("#NAME?", "#NOME?", "#NOM?",
+                                   "#¿NOMBRE?")) and re.search(
+                r"[A-Za-z_][\w.]*\s*\(",
+                cells[n].get("formula") or ""):
+            kind += f" ({tr(lang, 'unknown_function')})"
+        return kind
     problems = list(problems) + [
-        ("ERRORE", where_of(n), tr(lang, "kind_error_value"),
+        ("ERRORE", where_of(n), _export_kind(n),
          f"{cells[n]['text']}  {tr(lang, 'formula_label')}: "
          f"{display_formula(cells[n]) or '-'}", n)
         for n in sorted(errors - _covered_err)]
@@ -2213,7 +2358,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                                       fn=fn_name(fn, lang), n=n)})
     _prog(0.45)
     # repeated subexpressions (normalised calls)
-    expr_count, expr_node = Counter(), {}
+    expr_count, expr_node, expr_nodes = Counter(), {}, {}
     for node in sorted(cells):
         f = cells[node]["formula"]
         if not f:
@@ -2221,18 +2366,25 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
         for fn, args, a, b in find_calls(
                 f, ["VLOOKUP", "HLOOKUP", "INDEX", "SUMIF", "COUNTIF",
                     "SUMPRODUCT", "IFERROR"]):
-            expr = normalize_formula(f[a:b])
+            expr = f[a:b].replace("$", "")
             if len(expr) >= 12:
                 expr_count[expr] += 1
                 expr_node.setdefault(expr, node)
+                expr_nodes.setdefault(expr, []).append(node)
     for expr, n in expr_count.most_common(10):
         if n >= 3:
             found = True
+            _nodes_r = sorted(set(expr_nodes.get(expr, [])))
+            _shown_r = ", ".join(where_of(n) for n in _nodes_r[:12])
+            if len(_nodes_r) > 12:
+                _shown_r += tr(lang, "and_more", n=len(_nodes_r) - 12)
             lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": expr_node[expr],
+                          "cells": _nodes_r,
                           "section": "",
                           "text": f"{where_of(expr_node[expr])} — " + tr(
                               lang, "perf_repeated_benefit", n=n,
-                              expr=expr, saved=n - 1)})
+                              expr=expr, saved=n - 1) +
+                          f" [{_shown_r}]"})
     _prog(0.60)
     # ranges cited by many formulas / whole columns
     range_count, whole, whole_node = Counter(), 0, None
@@ -2349,16 +2501,32 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                               lang, "perf_used_area", sheet=s,
                               area=area, n=len(pts)) +
                           f" [{where_of(node)}]"})
-    # direct formatting on empty cells (extra from extraction)
-    for s, (n, first) in sorted(
+    # direct formatting on empty cells (extra from extraction):
+    # say where — first cell (clickable) and the largest
+    # ranges with their empty counts, not just the total
+    # (point 37: "which 316 cells?")
+    for s, _fe in sorted(
             ((extra or {}).get("formatting_empty") or {}).items()):
+        n, first = _fe[0], _fe[1]
+        ranges = _fe[2] if len(_fe) > 2 else []
         if n >= 100:
             found = True
+            detail = ""
+            if ranges:
+                parts = []
+                for r1, c1, r2, c2, empty in ranges:
+                    rng = (f"{col_name(c1)}{r1 + 1}"
+                           if (r1, c1) == (r2, c2) else
+                           f"{col_name(c1)}{r1 + 1}:"
+                           f"{col_name(c2)}{r2 + 1}")
+                    parts.append(f"{rng} ({empty})")
+                detail = tr(lang, "perf_formatting_empty_ranges",
+                            ranges=", ".join(parts))
             lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": first,
                           "section": "",
-                          "text": f"{s} — " + tr(
+                          "text": f"{where_of(first)} — " + tr(
                               lang, "perf_formatting_empty", n=n,
-                              sheet=s)})
+                              sheet=s) + detail})
     if whole:
         found = True
         lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": whole_node, "section": "",
@@ -2368,3 +2536,187 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
         lines.append({"cat": "INFO", "node": None, "section": "none",
                       "text": tr(lang, "perf_none")})
     return lines
+
+
+def cond_operator_symbol(operator):
+    """Modern ConditionalFormats entry Operator -> symbol or None.
+
+    The sheet-level API (XConditionalFormats entries) exposes
+    Operator as com.sun.star.sheet.ConditionFormatOperator, a
+    long constant group: EQUAL=0, LESS=1, GREATER=2,
+    LESS_EQUAL=3, GREATER_EQUAL=4, NOT_EQUAL=5 (LibreOffice
+    26.8 SDK). It is NOT the legacy ConditionOperator enum
+    (NONE=0, EQUAL=1, NOT_EQUAL=2, GREATER=3, ...): mapping
+    GREATER=2 through that enum reads it as NOT_EQUAL, so
+    ">100" became "<>100", unparsable by the conditional
+    checks, and sheet 19 reported nothing (point 35).
+    """
+    ops = {0: "=", 1: "<", 2: ">", 3: "<=", 4: ">=", 5: "<>",
+           "EQUAL": "=", "LESS": "<", "GREATER": ">",
+           "LESS_EQUAL": "<=", "GREATER_EQUAL": ">=",
+           "NOT_EQUAL": "<>"}
+    key = str(operator).rsplit(".", 1)[-1].rsplit(":", 1)[-1] \
+        .strip().upper()
+    if key in ops:
+        return ops[key]
+    val = getattr(operator, "value", operator)
+    if isinstance(val, str) and val.strip().lstrip("-").isdigit():
+        val = int(val)
+    return ops.get(val)
+
+
+def rects_overlap(a, b):
+    """(x, y, w, h) rectangles overlap with positive area."""
+    return (a[0] < b[0] + b[2] and b[0] < a[0] + a[2]
+            and a[1] < b[1] + b[3] and b[1] < a[1] + a[3])
+
+
+def slide_inspector_target(cell, dlg, work, margin=8):
+    """Full opposite-edge slide so `cell` is uncovered (0.15.3).
+
+    Smallest-move slides left part of the cell covered on the
+    field (B3), and Matteo approved sliding all the way: cell
+    on the left half -> Inspector to the right edge, cell on
+    the right half -> Inspector to the left edge. Falls back
+    to the other edge, then vertical edges, only when the
+    preferred edge still overlaps (very wide Inspector).
+    """
+    if not rects_overlap(cell, dlg):
+        return None
+    cx, cy, cw, ch = cell
+    dx, dy, dw, dh = dlg
+    wx, wy, ww, wh = work
+    right = max(wx, wx + ww - dw - margin)
+    left = wx + margin
+    bottom = max(wy, wy + wh - dh - margin)
+    top = wy + margin
+    if cx + cw / 2 <= wx + ww / 2:
+        candidates = [(right, dy), (left, dy),
+                      (dx, bottom), (dx, top)]
+    else:
+        candidates = [(left, dy), (right, dy),
+                      (dx, bottom), (dx, top)]
+    for x, y in candidates:
+        x = min(max(x, wx), max(wx, wx + ww - dw))
+        y = min(max(y, wy), max(wy, wy + wh - dh))
+        if not rects_overlap(cell, (x, y, dw, dh)):
+            return (x, y)
+    return None
+
+def choose_first_visible(widths_before, index, need_acc):
+    """First visible index putting a cell at a target position.
+
+    widths_before holds the widths (1/100 mm, hidden = 0) of the
+    columns/rows immediately before `index`, in order, possibly
+    capped: it covers indices index-len(widths_before)..index-1.
+    After scrolling to first visible f, the cell's offset from
+    the grid edge is acc(f) = sum of widths f..index-1, so the
+    f whose acc is closest to need_acc centres the cell best.
+    Returns (first, acc, reached_start): reached_start is True
+    when the list reaches index 0, i.e. acc is the maximum
+    rightward/downward shift scrolling can give (point 34).
+    """
+    start = index - len(widths_before)
+    best_first, best_acc, best_err = index, 0, abs(need_acc)
+    acc = 0
+    for i in range(len(widths_before) - 1, -1, -1):
+        acc += widths_before[i]
+        err = abs(acc - need_acc)
+        if err < best_err:
+            best_first, best_acc, best_err = start + i, acc, err
+    return best_first, best_acc, start == 0
+
+
+def scroll_need_acc(frame_pos, frame_size, total_mm, target_centre,
+                    cell_mm):
+    """acc (mm) needed to centre a cell on target_centre (px).
+
+    frame_pos/frame_size are the grid frame's position/size in
+    the same pixel space as target_centre; total_mm is the
+    visible columns'/rows' total size in 1/100 mm, cell_mm the
+    cell's own size. Pixel-per-mm scale = frame_size/total_mm;
+    cell left after scroll = frame_pos + acc*scale, and its
+    centre must equal target_centre.
+    """
+    if not total_mm or not frame_size:
+        return 0
+    return (total_mm * (target_centre - frame_pos) / frame_size
+            - cell_mm / 2)
+
+
+def free_strip(frame, dlg):
+    """Largest free horizontal strip of frame beside Inspector.
+
+    frame/dlg are (x, y, w, h) in one pixel space. Inspector
+    on the right half -> free strip on the left, and vice
+    versa (point 21). Returns (x, width) or None when
+    Inspector covers (almost) the whole frame width.
+    """
+    fx, fy, fw, fh = frame
+    dx, dy, dw, dh = dlg
+    if dx + dw / 2 >= fx + fw / 2:
+        strip = (fx, min(dx, fx + fw) - fx)
+    else:
+        right = max(dx + dw, fx)
+        strip = (right, fx + fw - right)
+    if strip[1] < 80:
+        return None
+    return strip
+
+
+def uncover_plan(cell, frame, dlg, work, margin=8, visible=None):
+    """Where Inspector goes when a result row is clicked (0.15.4).
+
+    Matteo's rule, replacing the covered-cell logic of
+    0.15.0-0.15.3 (O2 stayed covered on the field): the
+    decision depends only on where the cell is in the visible
+    sheet, never on whether Inspector happens to cover it or
+    on where the user left Inspector (centre and arbitrary
+    positions included).
+
+    - Cell visible in the sheet: Inspector slides all the way
+      to the opposite edge and the sheet does not move, so
+      the cell stays exactly where it is. Cell in the left
+      half of the visible sheet -> Inspector to the right
+      edge (B3, D3); cell in the right half -> Inspector to
+      the left edge (O2).
+    - Cell not visible anywhere in the sheet: Inspector
+      slides to the right edge and the sheet is scrolled so
+      the cell is centred in the visible part between the
+      sheet's left edge and Inspector's left edge (the
+      returned strip).
+
+    cell/frame/dlg/work are (x, y, w, h) in one pixel space.
+    `visible` may be given by the caller from the visible
+    range indices (captured before selecting the cell, since
+    selecting can itself scroll the view); when None it is
+    derived from the cell rectangle being fully inside the
+    frame. Returns a dict: placement ("left"/"right"),
+    target (x, y) for Inspector, scroll (bool: scroll the
+    sheet), strip (x, width) to centre the cell in when
+    scrolling, else None.
+    """
+    fx, fy, fw, fh = frame
+    dx, dy, dw, dh = dlg
+    wx, wy, ww, wh = work
+    left_x = wx + margin
+    right_x = max(wx, wx + ww - dw - margin)
+    if visible is None:
+        visible = (fx - 2 <= cell[0]
+                   and cell[0] + cell[2] <= fx + fw + 2
+                   and fy - 2 <= cell[1]
+                   and cell[1] + cell[3] <= fy + fh + 2)
+    if visible:
+        if cell[0] + cell[2] / 2 <= fx + fw / 2:
+            return {"placement": "right",
+                    "target": (right_x, dy),
+                    "scroll": False, "strip": None}
+        return {"placement": "left",
+                "target": (left_x, dy),
+                "scroll": False, "strip": None}
+    strip_w = min(right_x, fx + fw) - fx
+    if strip_w < 80:
+        strip_w = max(80, fw // 2)
+    return {"placement": "right",
+            "target": (right_x, dy),
+            "scroll": True, "strip": (fx, strip_w)}

@@ -91,6 +91,187 @@ def _positions(sheet, flags):
     return out
 
 
+# Formatting properties checked for a DIRECT_VALUE state. Only
+# properties that exist on a Calc cell: getPropertyStates reports
+# DIRECT_VALUE for unknown names too, which would flag every
+# collection (CharHidden is such a name in LibreOffice 24.2, so
+# hidden-character-only formatting is not detected here).
+_FORMAT_PROPS = (
+    "CharWeight", "CharPosture", "CharColor", "CharHeight",
+    "CharFontName", "CharUnderline", "CharStrikeout",
+    "CharContoured", "CharShadowed", "CellBackColor",
+    "IsCellBackgroundTransparent", "TableBorder", "NumberFormat",
+    "HoriJustify", "VertJustify", "ParaAdjust", "IsTextWrapped",
+    "ShrinkToFit", "ParaIndent", "RotateAngle", "ShadowFormat",
+    "CellProtection")
+
+
+def _formatted_ranges(sheet):
+    """Ranges with non-default formatting: [(r1, c1, r2, c2), ...].
+
+    queryContentCells(HARDATTR|STYLES|EDITATTR = 32|64|256)
+    returns no ranges in LibreOffice (verified headless
+    30 Dec 2026: 0 ranges on a sheet with 45 empty formatted
+    cells beyond the data, and on a bounded range too), so a
+    check built on it never fires. The unique format ranges
+    partition the sheet into equal-format collections instead:
+    a collection counts as formatted when it uses a named style
+    other than Default or any formatting property is set
+    directly on it. Range arithmetic only, one batch UNO call
+    per collection, no per-cell scan.
+    """
+    out = []
+    try:
+        unique = sheet.getUniqueCellFormatRanges()
+    except Exception:
+        return out
+    for i in range(unique.Count):
+        try:
+            coll = unique.getByIndex(i)
+            style = coll.CellStyle
+            states = coll.getPropertyStates(_FORMAT_PROPS)
+            direct = [prop for prop, state in
+                      zip(_FORMAT_PROPS, states)
+                      if "DIRECT" in str(state)]
+            # direct values equal to the default are not
+            # formatting (point 38): transparent background,
+            # automatic colours left behind by imports/Ctrl+M
+            if direct:
+                try:
+                    vals = coll.getPropertyValues(tuple(direct))
+                    keep = []
+                    for prop, val in zip(direct, vals):
+                        if prop == "IsCellBackgroundTransparent" and val:
+                            continue
+                        if prop in ("CharColor", "CellBackColor") \
+                                and val in (-1, None):
+                            continue
+                        keep.append(prop)
+                    direct = keep
+                except Exception:
+                    pass
+            if style not in ("Default", "", None):
+                kind, detail = "style", str(style)
+            elif direct:
+                kind, detail = "direct", ",".join(direct[:4])
+            else:
+                continue
+            for j in range(coll.Count):
+                addr = coll.getByIndex(j).RangeAddress
+                out.append((addr.StartRow, addr.StartColumn,
+                            addr.EndRow, addr.EndColumn,
+                            kind, detail))
+        except Exception:
+            continue
+    return out
+
+
+def _formatting_counts(franges, content_pos, max_r, max_c):
+    """Beyond/near empty-formatted counts by range arithmetic.
+
+    franges are disjoint (unique format ranges partition the
+    sheet). Near means row <= max_r + 5 and column <= max_c + 2;
+    content cells lie within the data bounds, so none of them is
+    beyond and the beyond count is pure formatted area there.
+    Returns (beyond, empty_near), each None below its threshold:
+    beyond = (count, max_row, max_col, (row, col) first cell)
+    for count >= 20, empty_near = (count, (row, col) first
+    cell, [(r1, c1, r2, c2, empty) largest ranges]) for
+    count >= 100 (point 37: say where, not just how many).
+    No position set is ever expanded:
+    a whole formatted column stays O(ranges), not O(cells).
+    """
+    near_r, near_c = max_r + 5, max_c + 2
+    beyond_n = 0
+    beyond_max_r = beyond_max_c = -1
+    beyond_first = None
+    origins = {}
+    near_parts = []
+    near_area = 0
+    for fr in franges:
+        r1, c1, r2, c2 = fr[:4]
+        kind = fr[4] if len(fr) > 4 else "direct"
+        odetail = fr[5] if len(fr) > 5 else ""
+        if r1 <= near_r and c1 <= near_c:
+            part = (r1, c1, min(r2, near_r), min(c2, near_c))
+            near_parts.append(part)
+            near_area += (part[2] - part[0] + 1) * \
+                (part[3] - part[1] + 1)
+        parts = []
+        if r2 > near_r:  # strip below the near zone
+            parts.append((max(r1, near_r + 1), c1, r2, c2))
+        if c2 > near_c:  # strip right of the near zone
+            parts.append((r1, max(c1, near_c + 1),
+                          min(r2, near_r), c2))
+        for pr1, pc1, pr2, pc2 in parts:
+            if pr2 < pr1 or pc2 < pc1:
+                continue
+            area = (pr2 - pr1 + 1) * (pc2 - pc1 + 1)
+            beyond_n += area
+            key = (kind, odetail)
+            o = origins.setdefault(key, [0, pr1, pc1, pr2, pc2])
+            o[0] += area
+            o[1] = min(o[1], pr1); o[2] = min(o[2], pc1)
+            o[3] = max(o[3], pr2); o[4] = max(o[4], pc2)
+            beyond_max_r = max(beyond_max_r, pr2)
+            beyond_max_c = max(beyond_max_c, pc2)
+            if beyond_first is None or (pr1, pc1) < beyond_first:
+                beyond_first = (pr1, pc1)
+    beyond = None
+    if beyond_n >= 20:
+        top = sorted(((k[0], k[1], v[0], v[1], v[2], v[3], v[4])
+                      for k, v in origins.items()),
+                     key=lambda t: t[2], reverse=True)[:3]
+        beyond = (beyond_n, beyond_max_r, beyond_max_c,
+                  beyond_first, top)
+    empty_near = None
+    if near_area >= 100:
+        # formatted content cells inside the near zone; largest
+        # ranges first so the membership test hits early
+        ordered = sorted(
+            franges,
+            key=lambda r: (r[2] - r[0] + 1) * (r[3] - r[1] + 1),
+            reverse=True)
+        formatted_content = sum(
+            1 for (r, c) in content_pos
+            if any(r1 <= r <= r2 and c1 <= c <= c2
+                   for r1, c1, r2, c2, *_x in ordered))
+        # empty count per near range, for the detail (point
+        # 37): one pass over the content, ranges are disjoint
+        content_in_part = [0] * len(near_parts)
+        if len(near_parts) <= 200:
+            for (r, c) in content_pos:
+                for _pi, (r1, c1, r2, c2) in enumerate(near_parts):
+                    if r1 <= r <= r2 and c1 <= c <= c2:
+                        content_in_part[_pi] += 1
+                        break
+        empty_n = near_area - formatted_content
+        if empty_n >= 100:
+            first = None
+            for r1, c1, r2, c2 in sorted(near_parts):
+                if first is not None and r1 > first[0]:
+                    break
+                for r in range(r1, r2 + 1):
+                    if first is not None and r > first[0]:
+                        break
+                    for c in range(c1, c2 + 1):
+                        if (r, c) not in content_pos:
+                            if first is None or (r, c) < first:
+                                first = (r, c)
+                            break
+            ranges_detail = sorted(
+                ((r1, c1, r2, c2,
+                  (r2 - r1 + 1) * (c2 - c1 + 1)
+                  - content_in_part[_pi])
+                 for _pi, (r1, c1, r2, c2)
+                 in enumerate(near_parts)),
+                key=lambda t: t[4], reverse=True)
+            ranges_detail = [t for t in ranges_detail
+                             if t[4] > 0][:5]
+            empty_near = (empty_n, first, ranges_detail)
+    return beyond, empty_near
+
+
 def extract(doc, only_sheet=None, progress=None):
     gen = _extract_gen(doc, only_sheet, progress)
     while True:
@@ -172,10 +353,38 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                                        addr.EndRow, addr.EndColumn))
                 except Exception:
                     pass
+                if not ranges:
+                    # fallback: single RangeAddress / AbsoluteName
+                    try:
+                        addr = cf.Range.RangeAddress
+                        ranges.append((addr.StartRow, addr.StartColumn,
+                                       addr.EndRow, addr.EndColumn))
+                    except Exception:
+                        pass
+                if not ranges:
+                    try:
+                        abs_name = cf.Range.AbsoluteName
+                        m_abs = re.search(
+                            r"\$?([A-Z]{1,3})\$?(\d+)"
+                            r"(?::\$?[A-Z]{0,3}\$?([A-Z]{1,3})"
+                            r"\$?(\d+))?$", abs_name or "")
+                        if m_abs:
+                            c1 = inspector_core.col_index(m_abs.group(1))
+                            r1 = int(m_abs.group(2)) - 1
+                            c2 = inspector_core.col_index(
+                                m_abs.group(3) or m_abs.group(1))
+                            r2 = int(m_abs.group(4)
+                                     or m_abs.group(2)) - 1
+                            ranges.append((r1, c1, r2, c2))
+                    except Exception:
+                        pass
                 try:
                     count = cf.Count
                 except Exception:
-                    count = 0
+                    try:
+                        count = cf.getCount()
+                    except Exception:
+                        count = 0
                 for i in range(count):
                     try:
                         e = cf.getByIndex(i)
@@ -186,6 +395,14 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                             operator = e.getPropertyValue("Operator")
                         except Exception:
                             operator = getattr(e, "Operator", "")
+                        if operator in ("", None):
+                            for _meth in ("getConditionOperator",
+                                          "getOperator"):
+                                try:
+                                    operator = getattr(e, _meth)()
+                                    break
+                                except Exception:
+                                    pass
                         for prop in ("Formula1", "StyleName"):
                             try:
                                 val = e.getPropertyValue(prop)
@@ -195,21 +412,28 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                                 formula1 = val or ""
                             else:
                                 style = val or ""
-                        ops = {1: "=", 2: "<>", 3: ">", 4: ">=",
-                               5: "<", 6: "<=",
-                               "EQUAL": "=", "NOT_EQUAL": "<>",
-                               "GREATER": ">", "GREATER_EQUAL": ">=",
-                               "LESS": "<", "LESS_EQUAL": "<="}
-                        op_key = str(operator).rsplit(".", 1)[-1] \
-                            .rsplit(":", 1)[-1].strip().upper()
-                        if op_key not in ops:
-                            op_key = getattr(operator, "value", operator)
+                        # Operator here is ConditionFormatOperator
+                        # (long: EQUAL=0, LESS=1, GREATER=2,
+                        # LESS_EQUAL=3, GREATER_EQUAL=4,
+                        # NOT_EQUAL=5), not the legacy
+                        # ConditionOperator enum: see
+                        # inspector_core.cond_operator_symbol
+                        # (point 35: the enum mapping turned
+                        # ">100" into "<>100", zero findings).
+                        symbol = inspector_core.cond_operator_symbol(
+                            operator)
                         if formula1 and not formula1[0] in "<>=" and \
-                                op_key in ops:
-                            formula1 = ops[op_key] + formula1
+                                symbol:
+                            formula1 = symbol + formula1
+                        _m_fi = re.match(
+                            r"^\$?[A-Za-z_][\w.]*\$?\d+"
+                            r"\s*(>=|<=|<>|>|<|=)\s*(-?[\d.,]+)$",
+                            formula1 or "")
+                        if _m_fi:
+                            formula1 = _m_fi.group(1) + _m_fi.group(2)
                     except Exception:
                         formula1, style = "", ""
-                    extra["cond_formats"].append((name, "", formula1))
+                    extra["cond_formats"].append((name, "", formula1, ranges))
                     extra["cond_rules"].append({
                         "sheet": name, "ranges": ranges,
                         "formula": formula1, "style": style})
@@ -241,32 +465,10 @@ def _extract_gen(doc, only_sheet=None, progress=None):
             except Exception:
                 protected = False
         fmt_cache = {}
-        # formatted ranges: needed for invisible cells
-        # (without formatting a cell cannot be invisible,
-        # saving one UNO call per text cell) and
-        # then for formatting beyond/near the data.
-        try:
-            franges = [(a.StartRow, a.StartColumn, a.EndRow,
-                        a.EndColumn)
-                       for a in sheet.queryContentCells(
-                           32 | 64 | 256).RangeAddresses]
-        except Exception:
-            franges = []
-        fmt_area = sum((r2 - r1 + 1) * (c2 - c1 + 1)
-                       for r1, c1, r2, c2 in franges)
-        formatted_set = None
-        if fmt_area <= 2000000:
-            formatted_set = set()
-            for r1, c1, r2, c2 in franges:
-                for r in range(r1, r2 + 1):
-                    for c in range(c1, c2 + 1):
-                        formatted_set.add((r, c))
-
-        def _is_formatted(r, c):
-            if formatted_set is not None:
-                return (r, c) in formatted_set
-            return any(r1 <= r <= r2 and c1 <= c <= c2
-                       for r1, c1, r2, c2 in franges)
+        # formatted ranges for formatting beyond/near the data
+        # (see _formatted_ranges: queryContentCells with the
+        # formatting flags returns no ranges in LibreOffice)
+        franges = _formatted_ranges(sheet)
 
         content_pos = set()
         min_r = min_c = None
@@ -366,9 +568,18 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                     (r, c) not in text_pos and num_fmt is not None:
                 try:
                     if num_fmt not in date_formats:
-                        fmt = number_formats.getByKey(num_fmt).FormatString
-                        date_formats[num_fmt] = bool(
-                            re.search(r"[YMD]", fmt)) and ":" not in fmt
+                        _nf = number_formats.getByKey(num_fmt)
+                        try:
+                            _nf_type = _nf.Type
+                        except Exception:
+                            _nf_type = None
+                        # Type decides (DATE bit); the string
+                        # parse ignores [RED] & co. — searching
+                        # [YMD] raw flagged red negative amounts
+                        # as anomalous dates (point 36)
+                        date_formats[num_fmt] = \
+                            inspector_core.is_date_format(
+                                _nf.FormatString, _nf_type)
                     is_date = is_date or date_formats[num_fmt]
                 except Exception:
                     pass
@@ -385,7 +596,7 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                         _vf = _vops[_vop] + _vf
                     extra["validations"].append(
                         (name, f"{inspector_core.col_name(c)}{r + 1}",
-                         _vf))
+                         _vf, [(r, c, r, c)]))
             except Exception:
                 pass
             info = {
@@ -494,63 +705,28 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                 extra["hidden_rows"][name] = hidden_rows
                 extra["hidden_cols"][name] = hidden_cols
                 if mr or fr or mc or fc:
-                    extra["hidden_inventory"][name] = (mr, fr, mc, fc, first)
+                    extra["hidden_inventory"][name] = (
+                        mr, fr, mc, fc, first,
+                        sorted(hidden_rows), sorted(hidden_cols))
             except Exception:
                 pass
             # formatting beyond/near the data: range arithmetic,
             # without expanding millions of positions when
             # whole columns are formatted
             try:
-                area = fmt_area
-                if area <= 2000000:
-                    formatted = formatted_set
-                    beyond = [(r, c) for (r, c) in formatted - content_pos
-                              if r > max_r + 5 or c > max_c + 2]
-                    if len(beyond) >= 20:
-                        br, bc = min(beyond)
-                        extra["formatting_beyond"][name] = (
-                            len(beyond), max(r for r, c in beyond),
-                            max(c for r, c in beyond), (name, br, bc))
-                    empty_fmt = [(r, c) for (r, c) in formatted - content_pos
-                                 if r <= max_r + 5 and c <= max_c + 2]
-                    if len(empty_fmt) >= 100:
-                        er, ec = min(empty_fmt)
-                        extra["formatting_empty"][name] = (
-                            len(empty_fmt), (name, er, ec))
-                else:
-                    near_r, near_c = max_r + 5, max_c + 2
-                    near_area = 0
-                    for r1, c1, r2, c2 in franges:
-                        ir = max(0, min(r2, near_r) - r1 + 1)
-                        ic = max(0, min(c2, near_c) - c1 + 1)
-                        near_area += ir * ic
-                    content_near = sum(
-                        1 for (r, c) in content_pos
-                        if r <= near_r and c <= near_c and
-                        any(r1 <= r <= r2 and c1 <= c <= c2
-                            for r1, c1, r2, c2 in franges))
-                    content_beyond = sum(
-                        1 for (r, c) in content_pos
-                        if (r > near_r or c > near_c) and
-                        any(r1 <= r <= r2 and c1 <= c <= c2
-                            for r1, c1, r2, c2 in franges))
-                    beyond_n = area - near_area - content_beyond
-                    if beyond_n >= 20:
-                        br = min(r1 for r1, c1, r2, c2 in franges
-                                 if r2 > near_r or c2 > near_c)
-                        bc = min(c1 for r1, c1, r2, c2 in franges
-                                 if r2 > near_r or c2 > near_c)
-                        extra["formatting_beyond"][name] = (
-                            beyond_n,
-                            max(r2 for r1, c1, r2, c2 in franges),
-                            max(c2 for r1, c1, r2, c2 in franges),
-                            (name, br, bc))
-                    empty_n = near_area - content_near
-                    if empty_n >= 100:
-                        er = min(r1 for r1, c1, r2, c2 in franges)
-                        ec = min(c1 for r1, c1, r2, c2 in franges)
-                        extra["formatting_empty"][name] = (
-                            empty_n, (name, er, ec))
+                beyond, empty_near = _formatting_counts(
+                    franges, content_pos, max_r, max_c)
+                if beyond is not None:
+                    extra["formatting_beyond"][name] = (
+                        beyond[0], beyond[1], beyond[2],
+                        (name, beyond[3][0], beyond[3][1]),
+                        beyond[4] if len(beyond) > 4 else [])
+                if empty_near is not None:
+                    extra["formatting_empty"][name] = (
+                        empty_near[0],
+                        (name, empty_near[1][0], empty_near[1][1]),
+                        empty_near[2] if len(empty_near) > 2
+                        else [])
             except Exception:
                 pass
         # empty unlocked inputs inside the used area (protected sheet):
@@ -741,7 +917,10 @@ class _WindowListener(unohelper.Base, XWindowListener):
         self.handler.layout(event.Width, event.Height)
 
     def windowMoved(self, event):
-        pass
+        try:
+            self.handler._update_arrows()
+        except Exception:
+            pass
 
     def windowShown(self, event):
         pass
@@ -1049,17 +1228,21 @@ class _Dialog:
         add("ListBox", "lst", 8, 105, 304, 107, HScroll=True, Border=1,
             FontName="Consolas", FontHeight=9,
             BackgroundColor=0xFFFFFF, TextColor=0x1A1A1A)
-        add("Button", "btnAggiorna", 8, 220, 64, 18,
+        add("Button", "btnAggiorna", 8, 220, 60, 18,
             Label=tr(lang, "reanalyze"), ActionCommand="refresh")
-        add("Button", "btnFogli", 76, 220, 82, 18,
+        add("Button", "btnFogli", 72, 220, 74, 18,
             Label=tr(lang, "sheets_btn"), ActionCommand="sheets")
-        add("Button", "btnEsporta", 162, 220, 56, 18,
+        add("Button", "btnEsporta", 150, 220, 52, 18,
             Label=tr(lang, "export_btn"), ActionCommand="export")
-        add("Button", "btnMeno", 222, 220, 16, 18,
+        add("Button", "btnMeno", 206, 220, 16, 18,
             Label="−", ActionCommand="smaller")
-        add("Button", "btnPiu", 240, 220, 16, 18,
+        add("Button", "btnPiu", 224, 220, 16, 18,
             Label="+", ActionCommand="bigger")
-        add("Button", "btnChiudi", 258, 220, 54, 18,
+        add("Button", "btnSinistra", 242, 220, 16, 18,
+            Label="\u2190", ActionCommand="move:left")
+        add("Button", "btnDestra", 260, 220, 16, 18,
+            Label="\u2192", ActionCommand="move:right")
+        add("Button", "btnChiudi", 278, 220, 34, 18,
             Label=tr(lang, "close"), ActionCommand="close")
 
         self.dialog = smgr.createInstanceWithContext(
@@ -1077,6 +1260,8 @@ class _Dialog:
                               ("btnEsporta", "export"),
                               ("btnMeno", "smaller"),
                               ("btnPiu", "bigger"),
+                              ("btnSinistra", "move:left"),
+                              ("btnDestra", "move:right"),
                               ("btnTabTutte", "tab:TUTTE"),
                               ("btnTabPerf", "tab:PRESTAZIONI"),
                               ("btnTabErrori", "tab:ERRORE"),
@@ -1141,7 +1326,8 @@ class _Dialog:
                                 ctrl.PosSize.Height, 15)
             # buttons in a row without overlaps, even when narrow
             names = ("btnAggiorna", "btnFogli", "btnEsporta",
-                     "btnMeno", "btnPiu", "btnChiudi")
+                     "btnMeno", "btnPiu", "btnSinistra",
+                     "btnDestra", "btnChiudi")
             if not hasattr(self, "_btn_widths"):
                 self._btn_widths = [
                     self.dialog.getControl(n).PosSize.Width for n in names]
@@ -1151,7 +1337,8 @@ class _Dialog:
             avail = width - 2 * margin
             if total > avail:  # shrink proportionally
                 scale = avail / total
-                widths = [max(28, int(w * scale)) for w in widths]
+                widths = [max(16 if w <= 16 else 28, int(w * scale))
+                          for w in widths]
             tabs = ("btnTabTutte", "btnTabErrori", "btnTabSospetti",
                     "btnTabInfo", "btnTabPerf")
             if not hasattr(self, "_tab_widths"):
@@ -1323,10 +1510,18 @@ class _Dialog:
         self.dialog.setPosSize(int(x), int(y), int(width), int(height), 15)
 
     def resize_by(self, factor):
+        self.placement = self._current_placement()
         size = self.dialog.PosSize
         width = max(420, int(size.Width * factor))
         height = max(320, int(size.Height * factor))
-        if self.placement == "right":
+        if self.placement == "left":
+            try:
+                ax, ay, aw, ah = self._work_area()
+                x = ax + 8
+            except Exception:
+                x = size.X
+            y = size.Y + (size.Height - height) // 2
+        elif self.placement == "right":
             # Right edge anchored (never off-screen): the window
             # grows to the left, vertical centre unchanged.
             try:
@@ -1343,25 +1538,241 @@ class _Dialog:
         self._place(x, y, width, height)
         self.layout(width, height)
 
-    def move_right(self):
-        """After jumping to the cell: right edge inside the screen,
-                with smooth scrolling instead of a hard jump."""
-        self.placement = "right"
+    def _anchor_x(self, placement, width):
+        ax, ay, aw, ah = self._work_area()
+        if placement == "left":
+            return ax + 8
+        if placement == "right":
+            return ax + aw - width - 8
+        return ax + (aw - width) // 2
+
+    def _current_placement(self):
         try:
             size = self.dialog.PosSize
             ax, ay, aw, ah = self._work_area()
-            x = ax + aw - size.Width - 8
+            centre = size.X + size.Width / 2
+            if centre < ax + aw / 3:
+                return "left"
+            if centre > ax + 2 * aw / 3:
+                return "right"
+            return "center"
+        except Exception:
+            return getattr(self, "placement", "center")
+
+    def _update_arrows(self):
+        placement = self._current_placement()
+        self.placement = placement
+        try:
+            self.dialog.getControl("btnSinistra").setVisible(
+                placement != "left")
+            self.dialog.getControl("btnDestra").setVisible(
+                placement != "right")
+        except Exception:
+            pass
+
+    def _move_to(self, placement):
+        self.placement = placement
+        self._animating = True
+        try:
+            size = self.dialog.PosSize
+            x = self._anchor_x(placement, size.Width)
             dx = x - size.X
-            if abs(dx) < 40:
-                self._place(x, size.Y, size.Width, size.Height)
+            if abs(dx) >= 40:
+                steps = 14
+                for i in range(1, steps + 1):
+                    k = i / steps
+                    ease = 1 - (1 - k) ** 3
+                    self._place(int(size.X + dx * ease), size.Y,
+                                size.Width, size.Height)
+                    time.sleep(0.011)
+            self._place(x, size.Y, size.Width, size.Height)
+        except Exception:
+            pass
+        finally:
+            self._animating = False
+        self._update_arrows()
+
+    def move_right(self):
+        self._move_to("right")
+
+    def _select_line(self, sheet, sheet_name, line):
+        """Select node + all cells/ranges of the line (read-only)."""
+        ranges = []
+        node = line.get("node")
+        if node:
+            ranges.append((node[1], node[2], node[1], node[2]))
+        for _s, rr, cc in (line.get("cells") or []):
+            if _s == sheet_name:
+                ranges.append((rr, cc, rr, cc))
+        for _s, r1, c1, r2, c2 in (line.get("ranges") or []):
+            if _s == sheet_name:
+                ranges.append((min(r1, r2), min(c1, c2),
+                               max(r1, r2), max(c1, c2)))
+        seen, uniq = set(), []
+        for rg in ranges:
+            if rg not in seen:
+                seen.add(rg)
+                uniq.append(rg)
+        uniq = uniq[:1000]
+        if not uniq:
+            return None
+        controller = self.doc.CurrentController
+        try:
+            if len(uniq) == 1:
+                r1, c1, r2, c2 = uniq[0]
+                controller.select(sheet.getCellRangeByPosition(
+                    c1, r1, c2, r2))
+            else:
+                container = self.doc.createInstance(
+                    "com.sun.star.sheet.SheetCellRanges")
+                addrs = tuple(
+                    sheet.getCellRangeByPosition(c1, r1, c2, r2)
+                    .RangeAddress for r1, c1, r2, c2 in uniq)
+                container.addRangeAddresses(addrs, False)
+                controller.select(container)
+        except Exception:
+            r1, c1 = uniq[0][0], uniq[0][1]
+            controller.select(sheet.getCellRangeByPosition(
+                c1, r1, c1, r1))
+        self._last_cell = (sheet_name, uniq[0][0], uniq[0][1])
+        return uniq
+
+    def _visible_range(self):
+        """(start_row, start_col, end_row, end_col) or None."""
+        try:
+            vis = self.doc.CurrentController.getVisibleRange()
+            return (vis.StartRow, vis.StartColumn,
+                    vis.EndRow, vis.EndColumn)
+        except Exception:
+            return None
+
+    def _uncover_cell(self, sheet, r, c, vis_before=None):
+        """Slide Inspector / scroll per Matteo's rule (0.15.4).
+
+        Cell visible in the sheet: Inspector slides all the
+        way to the opposite edge (left half -> right edge,
+        right half -> left edge), the sheet does not move and
+        the cell stays where it is. This holds wherever
+        Inspector currently is, centre or arbitrary position
+        included; whether it covers the cell is irrelevant,
+        which is what made O2 fail in 0.15.0-0.15.3.
+        Cell not visible: Inspector to the right edge and the
+        sheet scrolled until the cell is centred between the
+        sheet's left edge and Inspector's left edge.
+
+        vis_before is the visible range captured before the
+        cell was selected: selecting can itself scroll the
+        view, and the decision must use where the cell was.
+        """
+        try:
+            controller = self.doc.CurrentController
+            cont = controller.Frame.ContainerWindow.PosSize
+            comp = controller.Frame.ComponentWindow.PosSize
+            # ComponentWindow is relative to ContainerWindow;
+            # the dialog is absolute. One space for all rects.
+            frame = (cont.X + comp.X, cont.Y + comp.Y,
+                     comp.Width, comp.Height)
+            dlg_ps = self.dialog.PosSize
+            dlg = (dlg_ps.X, dlg_ps.Y, dlg_ps.Width, dlg_ps.Height)
+            vis = vis_before or self._visible_range()
+            if vis is None:
                 return
-            steps = 14
-            for i in range(1, steps + 1):
-                k = i / steps
-                ease = 1 - (1 - k) ** 3  # fast start, gentle arrival
-                self._place(int(size.X + dx * ease), size.Y,
-                            size.Width, size.Height)
-                time.sleep(0.011)
+            sr, sc, er, ec = vis
+            in_range = sc <= c <= ec and sr <= r <= er
+
+            def col_w(cc):
+                col = sheet.Columns.getByIndex(cc)
+                return col.Width if col.IsVisible else 0
+
+            def row_h(rr):
+                row = sheet.Rows.getByIndex(rr)
+                return row.Height if row.IsVisible else 0
+
+            # Cell rectangle by ratio over the visible columns/
+            # rows; index-fraction fallback if widths fail, so
+            # the slide decision never depends on them.
+            cell = None
+            total_w = total_h = 0
+            try:
+                total_w = sum(col_w(cc) for cc in range(sc, ec + 1))
+                total_h = sum(row_h(rr) for rr in range(sr, er + 1))
+                if total_w and total_h:
+                    if c >= sc:
+                        before_w = sum(col_w(cc) for cc in range(
+                            sc, min(c, sc + 2000)))
+                    else:
+                        before_w = -sum(col_w(cc) for cc in range(
+                            max(0, c), sc))
+                    if r >= sr:
+                        before_h = sum(row_h(rr) for rr in range(
+                            sr, min(r, sr + 2000)))
+                    else:
+                        before_h = -sum(row_h(rr) for rr in range(
+                            max(0, r), sr))
+                    cell_w = col_w(c) or total_w / max(1, ec - sc + 1)
+                    cell_h = row_h(r) or total_h / max(1, er - sr + 1)
+                    cell = (frame[0] + frame[2] * before_w / total_w,
+                            frame[1] + frame[3] * before_h / total_h,
+                            max(1, frame[2] * cell_w / total_w),
+                            max(1, frame[3] * cell_h / total_h))
+            except Exception:
+                cell = None
+            if cell is None:
+                fx_frac = (c - sc + 0.5) / max(1, ec - sc + 1)
+                fy_frac = (r - sr + 0.5) / max(1, er - sr + 1)
+                cell = (frame[0] + frame[2] * fx_frac - 20,
+                        frame[1] + frame[3] * fy_frac - 8, 40, 16)
+                total_w = total_h = 0
+            # In the visible range but clipped by the frame
+            # edge counts as not visible: centre it instead.
+            visible = in_range and (
+                frame[0] - 2 <= cell[0]
+                and cell[0] + cell[2] <= frame[0] + frame[2] + 2
+                and frame[1] - 2 <= cell[1]
+                and cell[1] + cell[3] <= frame[1] + frame[3] + 2)
+            plan = inspector_core.uncover_plan(
+                cell, frame, dlg, self._work_area(),
+                visible=visible)
+            # Slide first: it must happen even if scrolling
+            # below were to fail.
+            self._move_to(plan["placement"])
+            if not plan["scroll"]:
+                return
+            # Not visible: centre it in the strip between the
+            # sheet's left edge and Inspector's left edge,
+            # measured after the slide.
+            ps = self.dialog.PosSize
+            strip_x = frame[0]
+            strip_w = min(ps.X, frame[0] + frame[2]) - strip_x
+            if strip_w < 80:
+                strip_x, strip_w = plan["strip"]
+            if total_w:
+                need = inspector_core.scroll_need_acc(
+                    frame[0], frame[2], total_w,
+                    strip_x + strip_w / 2,
+                    col_w(c) or total_w / max(1, ec - sc + 1))
+                widths = [col_w(cc) for cc in range(
+                    max(0, c - 300), c)]
+                first_c, _acc, _reached = \
+                    inspector_core.choose_first_visible(
+                        widths, c, need)
+                controller.setFirstVisibleColumn(max(0, first_c))
+            else:
+                controller.setFirstVisibleColumn(max(0, c))
+            if not (sr <= r <= er):
+                if total_h:
+                    need = inspector_core.scroll_need_acc(
+                        frame[1], frame[3], total_h,
+                        frame[1] + frame[3] / 2,
+                        row_h(r) or total_h / max(1, er - sr + 1))
+                    heights = [row_h(rr) for rr in range(
+                        max(0, r - 300), r)]
+                    first_r, _acc, _reached = \
+                        inspector_core.choose_first_visible(
+                            heights, r, need)
+                    controller.setFirstVisibleRow(max(0, first_r))
+                else:
+                    controller.setFirstVisibleRow(max(0, r))
         except Exception:
             pass
 
@@ -1382,12 +1793,14 @@ class _Dialog:
         try:
             size = self.dialog.PosSize
             ax, ay, aw, ah = self._work_area()
-            x = ax + (aw - size.Width) // 2
+            x = self._anchor_x(
+                getattr(self, "placement", "center"), size.Width)
             y = ay + (ah - size.Height) // 2
             self._place(x, y, size.Width, size.Height)
         except Exception:
             pass
         self.dialog.setVisible(True)
+        self._update_arrows()
         if getattr(self, "_needs_first_refresh", False):
             self._needs_first_refresh = False
             self.refresh()
@@ -1720,6 +2133,12 @@ class _Dialog:
             if command == "refresh":
                 self._clear_selection()
                 self.refresh(force=True)
+            elif command in ("move:left", "move:right"):
+                current = self._current_placement()
+                order = ["left", "center", "right"]
+                idx = order.index(current) + \
+                    (-1 if command == "move:left" else 1)
+                self._move_to(order[max(0, min(2, idx))])
             elif command == "goto":
                 self._clear_highlight()
                 pos = self.dialog.getControl("lst").SelectedItemPos
@@ -1729,78 +2148,77 @@ class _Dialog:
                         pos = self._grid_map[row]
                     except Exception:
                         pass
-                if 0 <= pos < len(self.lines) and \
-                        not self.lines[pos]["node"] and \
-                        self.lines[pos].get("action"):
-                    _open_management(self.ctx, self.doc,
-                                     self.lines[pos]["action"], self.lang)
-                elif 0 <= pos < len(self.lines) and self.lines[pos]["node"]:
+                if 0 <= pos < len(self.lines):
                     line = self.lines[pos]
-                    sheet_name, r, c = line["node"]
-                    sheet = self.doc.Sheets.getByName(sheet_name)
-                    try:
-                        sheet_visible = bool(sheet.IsVisible)
-                    except Exception:
-                        sheet_visible = True
-                    if not sheet_visible:
-                        cell_ref = (f"{sheet_name}!"
-                                    f"{inspector_core.col_name(c)}"
-                                    f"{r + 1}")
-                        if not _confirm_hidden_sheet(
-                                self.ctx, self.lang, cell_ref,
-                                sheet_name):
-                            return
-                        sheet.IsVisible = True
-                    controller = self.doc.CurrentController
-                    controller.setActiveSheet(sheet)
-                    multi = line.get("cells") or []
-                    if len(multi) > 1:
-                        # highlight all the cells (e.g. duplicates)
-                        # true multi-selection, without touching the
-                        # document: container created by the document
-                        selected = False
+                    node = line.get("node")
+                    cells_l = line.get("cells") or []
+                    ranges_l = line.get("ranges") or []
+                    if node:
+                        sheet_name, r, c = node
+                    elif cells_l:
+                        sheet_name, r, c = cells_l[0]
+                    elif ranges_l:
+                        sheet_name = ranges_l[0][0]
+                        r, c = ranges_l[0][1], ranges_l[0][2]
+                    else:
+                        sheet_name = None
+                    if sheet_name is None:
+                        if line.get("action"):
+                            _open_management(
+                                self.ctx, self.doc,
+                                line["action"], self.lang)
+                    else:
+                        sheet = self.doc.Sheets.getByName(sheet_name)
                         try:
-                            ranges = self.doc.createInstance(
-                                "com.sun.star.sheet.SheetCellRanges")
-                            if ranges is not None:
-                                addrs = tuple(
-                                    sheet.getCellRangeByPosition(
-                                        cc, rr, cc, rr).RangeAddress
-                                    for _s, rr, cc in multi)
-                                ranges.addRangeAddresses(addrs, False)
-                                controller.select(ranges)
-                                self._last_cell = (sheet_name, r, c)
-                                selected = True
+                            sheet_visible = bool(sheet.IsVisible)
+                        except Exception:
+                            sheet_visible = True
+                        if not sheet_visible:
+                            cell_ref = (
+                                f"{sheet_name}!"
+                                f"{inspector_core.col_name(c)}{r + 1}")
+                            if not _confirm_hidden_sheet(
+                                    self.ctx, self.lang, cell_ref,
+                                    sheet_name):
+                                return
+                            sheet.IsVisible = True
+                        controller = self.doc.CurrentController
+                        controller.setActiveSheet(sheet)
+                        # Visible range before selecting: the
+                        # selection itself can scroll the view,
+                        # and the uncover rule (0.15.4) decides
+                        # on where the cell was.
+                        vis_before = self._visible_range()
+                        # select involved cells/ranges first, so
+                        # management dialogs act on them (27/29)
+                        self._select_line(sheet, sheet_name, line)
+                        self._uncover_cell(sheet, r, c, vis_before)
+                        if line.get("action") in (
+                                "condformat", "validation", "names"):
+                            _open_management(
+                                self.ctx, self.doc,
+                                line["action"], self.lang)
+                            # after the modal closes, show the
+                            # involved cells again (same plan:
+                            # idempotent)
+                            self._select_line(sheet, sheet_name, line)
+                            self._uncover_cell(
+                                sheet, r, c, vis_before)
+                        try:
+                            self.grid.goToCell(
+                                0, max(0, self.grid.getCurrentRow()))
                         except Exception:
                             pass
-                        if not selected:
-                            controller.select(
-                                sheet.getCellRangeByPosition(c, r, c, r))
-                    else:
-                        self._last_cell = None
-                        controller.select(
-                            sheet.getCellRangeByPosition(c, r, c, r))
-                    if line.get("action") in ("condformat", "validation",
-                                               "names"):
-                        _open_management(self.ctx, self.doc,
-                                         line["action"], self.lang)
-                    # no centring: bring the grid back to the left
-                    try:
-                        self.grid.goToCell(
-                            0, max(0, self.grid.getCurrentRow()))
-                    except Exception:
-                        pass
-                    # Jump to cell: the window moves to the right,
-                    # right edge inside the screen, and stays visible.
-                    self.move_right()
-                    try:
-                        controller.Frame.activate()
-                    except Exception:
-                        pass
-                    try:
-                        controller.Frame.ContainerWindow.setFocus()
-                    except Exception:
-                        pass
+                        # Inspector has slid to the edge giving
+                        # the sheet maximum visibility (0.15.4)
+                        try:
+                            controller.Frame.activate()
+                        except Exception:
+                            pass
+                        try:
+                            controller.Frame.ContainerWindow.setFocus()
+                        except Exception:
+                            pass
             elif command == "sheets":
                 scope = _choose_analysis_scope(
                     self.ctx, self.lang, self.doc,
@@ -2225,8 +2643,8 @@ def _confirm_hidden_sheet(ctx, lang, cell_ref, sheet_name):
     label.MultiLine = True
     model.insertByName("lbl", label)
     for name, caption, x, kind in (
-            ("btnShow", tr(lang, "show_sheet"), 108, 1),
-            ("btnKeep", tr(lang, "keep_hidden"), 188, 2)):
+            ("btnShow", tr(lang, "show_sheet"), 98, 1),
+            ("btnKeep", tr(lang, "keep_hidden"), 178, 2)):
         btn = model.createInstance("com.sun.star.awt.UnoControlButtonModel")
         btn.PositionX, btn.PositionY = x, 44
         btn.Width, btn.Height = 72, 16
