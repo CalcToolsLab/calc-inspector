@@ -166,6 +166,103 @@ def _formatted_ranges(sheet):
     return out
 
 
+def _coalesce_ranges(ranges):
+    """Merge adjacent rectangles (same columns/rows) exactly.
+
+    Vertical pass then horizontal pass, repeated once: the union
+    is unchanged, only the rectangle count drops, so a formatted
+    block split by content rows stays a handful of ranges to
+    select instead of one per row (point 39).
+    """
+    rects = [(min(r1, r2), min(c1, c2), max(r1, r2), max(c1, c2))
+             for r1, c1, r2, c2 in ranges if r2 >= r1 and c2 >= c1]
+    for _ in range(2):
+        by_cols = {}
+        for r1, c1, r2, c2 in rects:
+            by_cols.setdefault((c1, c2), []).append((r1, r2))
+        rects = []
+        for (c1, c2), spans in by_cols.items():
+            spans.sort()
+            cur1, cur2 = spans[0]
+            for r1, r2 in spans[1:]:
+                if r1 <= cur2 + 1:
+                    cur2 = max(cur2, r2)
+                else:
+                    rects.append((cur1, c1, cur2, c2))
+                    cur1, cur2 = r1, r2
+            rects.append((cur1, c1, cur2, c2))
+        by_rows = {}
+        for r1, c1, r2, c2 in rects:
+            by_rows.setdefault((r1, r2), []).append((c1, c2))
+        rects = []
+        for (r1, r2), spans in by_rows.items():
+            spans.sort()
+            cur1, cur2 = spans[0]
+            for c1, c2 in spans[1:]:
+                if c1 <= cur2 + 1:
+                    cur2 = max(cur2, c2)
+                else:
+                    rects.append((r1, cur1, r2, cur2))
+                    cur1, cur2 = c1, c2
+            rects.append((r1, cur1, r2, cur2))
+    return sorted(rects)
+
+
+def _empty_segments(parts, content_pos):
+    """Row-segment subtraction, before coalescing (see below)."""
+    out = []
+    for r1, c1, r2, c2 in parts:
+        rows = {}
+        for (r, c) in content_pos:
+            if r1 <= r <= r2 and c1 <= c <= c2:
+                rows.setdefault(r, []).append(c)
+        if not rows:
+            out.append((r1, c1, r2, c2))
+            continue
+        prev = r1
+        for r in sorted(rows):
+            if r > prev:
+                out.append((prev, c1, r - 1, c2))
+            start = c1
+            for c in sorted(set(rows[r])):
+                if c > start:
+                    out.append((r, start, r, c - 1))
+                start = max(start, c + 1)
+            if start <= c2:
+                out.append((r, start, r, c2))
+            prev = r + 1
+        if prev <= r2:
+            out.append((prev, c1, r2, c2))
+    return out
+
+
+def _empty_ranges(parts, content_pos):
+    """Formatted parts minus content cells, as exact rectangles.
+
+    Point 39: clicking the finding selects every empty formatted
+    cell together so the user can press Ctrl+M. Near the data a
+    formatted range also covers content cells, and selecting it
+    whole would strip their formatting too, so content positions
+    are subtracted exactly. Both orientations are tried (row
+    segments and, transposed, column segments) and the one with
+    fewer coalesced rectangles wins: a tall empty column beside
+    sparse content stays a handful of ranges, never one per row.
+    """
+    if parts:  # only content inside the parts' bounding box
+        br1 = min(r1 for r1, _, _, _ in parts)
+        bc1 = min(c1 for _, c1, _, _ in parts)
+        br2 = max(r2 for _, _, r2, _ in parts)
+        bc2 = max(c2 for _, _, _, c2 in parts)
+        content_pos = {(r, c) for r, c in content_pos
+                       if br1 <= r <= br2 and bc1 <= c <= bc2}
+    by_row = _coalesce_ranges(_empty_segments(parts, content_pos))
+    t_parts = [(c1, r1, c2, r2) for r1, c1, r2, c2 in parts]
+    t_content = {(c, r) for r, c in content_pos}
+    by_col = [(r1, c1, r2, c2) for c1, r1, c2, r2 in
+              _coalesce_ranges(_empty_segments(t_parts, t_content))]
+    return sorted(by_col) if len(by_col) < len(by_row) else by_row
+
+
 def _formatting_counts(franges, content_pos, max_r, max_c):
     """Beyond/near empty-formatted counts by range arithmetic.
 
@@ -174,10 +271,15 @@ def _formatting_counts(franges, content_pos, max_r, max_c):
     content cells lie within the data bounds, so none of them is
     beyond and the beyond count is pure formatted area there.
     Returns (beyond, empty_near), each None below its threshold:
-    beyond = (count, max_row, max_col, (row, col) first cell)
-    for count >= 20, empty_near = (count, (row, col) first
-    cell, [(r1, c1, r2, c2, empty) largest ranges]) for
-    count >= 100 (point 37: say where, not just how many).
+    beyond = (count, max_row, max_col, (row, col) first cell,
+    origins, selectable ranges) for count >= 20, empty_near =
+    (count, (row, col) first cell, [(r1, c1, r2, c2, empty)
+    largest ranges], selectable ranges) for count >= 100
+    (point 37: say where, not just how many). Selectable ranges
+    cover exactly the empty formatted cells (point 39): beyond
+    the data there is no content by construction, near the data
+    content cells are subtracted, so Ctrl+M after the click can
+    never strip formatting from a cell with content.
     No position set is ever expanded:
     a whole formatted column stays O(ranges), not O(cells).
     """
@@ -185,6 +287,7 @@ def _formatting_counts(franges, content_pos, max_r, max_c):
     beyond_n = 0
     beyond_max_r = beyond_max_c = -1
     beyond_first = None
+    beyond_parts = []
     origins = {}
     near_parts = []
     near_area = 0
@@ -208,6 +311,7 @@ def _formatting_counts(franges, content_pos, max_r, max_c):
                 continue
             area = (pr2 - pr1 + 1) * (pc2 - pc1 + 1)
             beyond_n += area
+            beyond_parts.append((pr1, pc1, pr2, pc2))
             key = (kind, odetail)
             o = origins.setdefault(key, [0, pr1, pc1, pr2, pc2])
             o[0] += area
@@ -223,7 +327,8 @@ def _formatting_counts(franges, content_pos, max_r, max_c):
                       for k, v in origins.items()),
                      key=lambda t: t[2], reverse=True)[:3]
         beyond = (beyond_n, beyond_max_r, beyond_max_c,
-                  beyond_first, top)
+                  beyond_first, top,
+                  _coalesce_ranges(beyond_parts))
     empty_near = None
     if near_area >= 100:
         # formatted content cells inside the near zone; largest
@@ -268,7 +373,9 @@ def _formatting_counts(franges, content_pos, max_r, max_c):
                 key=lambda t: t[4], reverse=True)
             ranges_detail = [t for t in ranges_detail
                              if t[4] > 0][:5]
-            empty_near = (empty_n, first, ranges_detail)
+            empty_near = (empty_n, first, ranges_detail,
+                          _empty_ranges(near_parts,
+                                        content_pos))
     return beyond, empty_near
 
 
@@ -720,13 +827,19 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                     extra["formatting_beyond"][name] = (
                         beyond[0], beyond[1], beyond[2],
                         (name, beyond[3][0], beyond[3][1]),
-                        beyond[4] if len(beyond) > 4 else [])
+                        beyond[4] if len(beyond) > 4 else [],
+                        [(name, r1, c1, r2, c2) for r1, c1, r2, c2
+                         in (beyond[5] if len(beyond) > 5
+                             else [])])
                 if empty_near is not None:
                     extra["formatting_empty"][name] = (
                         empty_near[0],
                         (name, empty_near[1][0], empty_near[1][1]),
                         empty_near[2] if len(empty_near) > 2
-                        else [])
+                        else [],
+                        [(name, r1, c1, r2, c2) for r1, c1, r2, c2
+                         in (empty_near[3]
+                             if len(empty_near) > 3 else [])])
             except Exception:
                 pass
         # empty unlocked inputs inside the used area (protected sheet):
@@ -1594,24 +1707,38 @@ class _Dialog:
         self._move_to("right")
 
     def _select_line(self, sheet, sheet_name, line):
-        """Select node + all cells/ranges of the line (read-only)."""
+        """Select node + all cells/ranges of the line (read-only).
+
+        Point 39: empty-formatted findings carry select_all and
+        ranges covering exactly those cells; the node (first
+        such cell) is inside them and must not be added again
+        as an overlapping single-cell range. Selection only:
+        removing the formatting stays the user's Ctrl+M.
+        """
         ranges = []
-        node = line.get("node")
-        if node:
-            ranges.append((node[1], node[2], node[1], node[2]))
-        for _s, rr, cc in (line.get("cells") or []):
-            if _s == sheet_name:
-                ranges.append((rr, cc, rr, cc))
         for _s, r1, c1, r2, c2 in (line.get("ranges") or []):
             if _s == sheet_name:
                 ranges.append((min(r1, r2), min(c1, c2),
                                max(r1, r2), max(c1, c2)))
+
+        def _inside(rr, cc):
+            return any(r1 <= rr <= r2 and c1 <= cc <= c2
+                       for r1, c1, r2, c2 in ranges)
+        node = line.get("node")
+        if node and not _inside(node[1], node[2]):
+            ranges.insert(0, (node[1], node[2], node[1], node[2]))
+        for _s, rr, cc in (line.get("cells") or []):
+            if _s == sheet_name and not _inside(rr, cc):
+                ranges.append((rr, cc, rr, cc))
         seen, uniq = set(), []
         for rg in ranges:
             if rg not in seen:
                 seen.add(rg)
                 uniq.append(rg)
-        uniq = uniq[:1000]
+        # select_all findings must stay complete (point 39):
+        # a silent truncation would leave cells unselected and
+        # Ctrl+M would clean only part of them
+        uniq = uniq[:10000 if line.get("select_all") else 1000]
         if not uniq:
             return None
         controller = self.doc.CurrentController

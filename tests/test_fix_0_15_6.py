@@ -4,7 +4,7 @@ import inspector_core as core
 # no pyuno here: exec only the pure formatting-counts function
 _src=open(os.path.join(HERE,"extension","python","calc_inspector.py")).read()
 _ns={}
-exec(_src[_src.index("def _formatting_counts"):_src.index("\ndef extract")],_ns)
+exec(_src[_src.index("def _coalesce_ranges"):_src.index("\ndef extract")],_ns)
 class ci: _formatting_counts=staticmethod(_ns["_formatting_counts"])
 from i18n import STRINGS,tr
 fails=[]

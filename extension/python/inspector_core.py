@@ -1609,6 +1609,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
     for sheet_f, fb in sorted((extra.get("formatting_beyond") or {}).items()):
         n, max_r, max_c, first = fb[:4]
         origins = fb[4] if len(fb) > 4 else []
+        select_ranges = fb[5] if len(fb) > 5 else []
         if n:
             detail_f = tr(lang, "detail_formatting_beyond", n=n,
                           where=f"{col_name(max_c)}{max_r + 1}")
@@ -1623,10 +1624,12 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                     detail_f += " — " + tr(
                         lang, "fmt_origin_direct", n=n_o, rng=rng_o,
                         props=det_o)
+            if select_ranges:
+                detail_f += " — " + tr(lang, "fmt_select_hint")
             problems.append(
                 ("SOSPETTO", where_of(first) if first else sheet_f,
                  tr(lang, "kind_formatting_beyond"),
-                 detail_f, first))
+                 detail_f, first, None, list(select_ranges)))
     _prog(0.98)
     # ---------- Conditional formatting rule analysis ----------
     rules = extra.get("cond_rules") or []
@@ -2245,6 +2248,10 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
                       "where": where,
                       "cells": prob_cells,
                       "ranges": prob_ranges,
+                      # point 39: click selects every empty
+                      # formatted cell, user presses Ctrl+M
+                      "select_all": bool(prob_ranges) and kind ==
+                      tr(lang, "kind_formatting_beyond"),
                       "category": _category_for(kind, lang),
                       "action": _action_for(kind, lang),
                       "text": f"[{cat_label(lang, sev)}] {where} — "
@@ -2534,6 +2541,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
             ((extra or {}).get("formatting_empty") or {}).items()):
         n, first = _fe[0], _fe[1]
         ranges = _fe[2] if len(_fe) > 2 else []
+        select_ranges = _fe[3] if len(_fe) > 3 else []
         if n >= 100:
             found = True
             detail = ""
@@ -2547,8 +2555,15 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                     parts.append(f"{rng} ({empty})")
                 detail = tr(lang, "perf_formatting_empty_ranges",
                             ranges=", ".join(parts))
+            if select_ranges:
+                detail += " — " + tr(lang, "fmt_select_hint")
             lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": first,
                           "section": "",
+                          # point 39: click selects every empty
+                          # formatted cell, user presses Ctrl+M;
+                          # ranges exclude content cells exactly
+                          "ranges": list(select_ranges),
+                          "select_all": bool(select_ranges),
                           "text": f"{where_of(first)} — " + tr(
                               lang, "perf_formatting_empty", n=n,
                               sheet=s) + detail})

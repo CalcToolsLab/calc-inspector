@@ -146,8 +146,9 @@ content2 = {(0, 0), (29, 9)}
 beyond, empty = _formatting_counts(
     [(4, 0, 23, 11)], content2, 29, 9)
 check("empty near 240 first A5, no beyond, ranges detail",
-      beyond is None and empty == (240, (4, 0),
-                                   [(4, 0, 23, 11, 240)]))
+      beyond is None and empty[:3] == (240, (4, 0),
+                                   [(4, 0, 23, 11, 240)])
+      and empty[3] == [(4, 0, 23, 11)])  # point 39 selectable
 beyond, empty = _formatting_counts(
     [(0, 0, 9, 9)], {(r, c) for r in range(2) for c in range(2)},
     9, 9)
@@ -157,7 +158,9 @@ beyond, empty = _formatting_counts(
     [(0, 0, 10, 9)], {(r, c) for r in range(2) for c in range(2)},
     10, 9)
 check("empty near 110-4=106, first C1, ranges detail",
-      empty == (106, (0, 2), [(0, 0, 10, 9, 106)]))
+      empty[:3] == (106, (0, 2), [(0, 0, 10, 9, 106)])
+      and sum((r2-r1+1)*(c2-c1+1)
+              for r1, c1, r2, c2 in empty[3]) == 106)
 
 # --- _formatting_counts vs brute force, random disjoint rects ---
 rng = random.Random(19)
