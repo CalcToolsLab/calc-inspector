@@ -1,5 +1,5 @@
 import os, sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "extension", "python"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extension", "python"))
 from inspector_core import analyse, grouped_report, performance_report, localize_error_tokens
 
 def C(formula=None, text="", value=0.0, type_=None, error=0, **kw):

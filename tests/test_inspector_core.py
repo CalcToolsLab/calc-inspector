@@ -1,5 +1,5 @@
 import sys
-import os; sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "extension", "python"))
+import os; sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extension", "python"))
 from inspector_core import grouped_report, analyse
 
 def C(formula=None,text="",value=0.0,type_=None,error=0):

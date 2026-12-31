@@ -1,6 +1,6 @@
 """0.15.3: full opposite-edge slide, O2, manual repositioning."""
 import os, sys
-HERE=os.path.dirname(os.path.abspath(__file__))
+HERE=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HERE,"extension","python"))
 import inspector_core as ic
 fails=[]

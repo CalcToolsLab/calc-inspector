@@ -1,5 +1,5 @@
 import os,sys
-HERE=os.path.dirname(os.path.abspath(__file__));sys.path.insert(0,os.path.join(HERE,"extension","python"))
+HERE=os.path.dirname(os.path.dirname(os.path.abspath(__file__)));sys.path.insert(0,os.path.join(HERE,"extension","python"))
 import inspector_core as core
 # no pyuno here: exec only the pure formatting-counts function
 _src=open(os.path.join(HERE,"extension","python","calc_inspector.py")).read()

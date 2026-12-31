@@ -39,7 +39,7 @@ for mod, attrs in (
         setattr(sys.modules[mod], attr, type(attr, (), {}))
 
 sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "extension",
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "extension",
     "python"))
 import calc_inspector
 from calc_inspector import _formatted_ranges, _formatting_counts

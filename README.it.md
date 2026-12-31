@@ -83,8 +83,9 @@ dell'interfaccia di LibreOffice).
 python build_oxt.py
 ```
 
-produce il pacchetto `.oxt`. `python test_inspector_core.py` esegue
-i test del nucleo (Python puro, senza LibreOffice).
+produce il pacchetto `.oxt`. `python tests/test_inspector_core.py` esegue
+i test del nucleo (Python puro, senza LibreOffice); i file
+`tests/test_fix_*.py` coprono i singoli fix.
 
 ## Il progetto
 

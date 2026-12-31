@@ -82,8 +82,9 @@ Italian, French, Spanish, German (follows the LibreOffice UI language).
 python build_oxt.py
 ```
 
-produces the `.oxt` package. `python test_inspector_core.py` runs the
-core test suite (pure Python, no LibreOffice needed).
+produces the `.oxt` package. `python tests/test_inspector_core.py` runs the
+core test suite (pure Python, no LibreOffice needed); the
+`tests/test_fix_*.py` files cover individual fixes.
 
 ## About this project
 

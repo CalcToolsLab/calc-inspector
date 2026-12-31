@@ -4,7 +4,7 @@ import pathlib
 import re
 import sys
 
-HERE = pathlib.Path(__file__).parent
+HERE = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(HERE / "extension" / "python"))
 import inspector_core as core  # noqa: E402
 from i18n import STRINGS, tr  # noqa: E402
