@@ -18,7 +18,7 @@ import functools
 import re
 from collections import Counter, defaultdict
 
-from i18n import cat_label, normalize_lang, tr
+from i18n import STRINGS, cat_label, normalize_lang, tr
 
 NUMBER_RE = re.compile(r"^[+-]?(\d{1,3}([. ]\d{3})+|\d+)(,\d+)?%?$|^[+-]?\d+\.\d+$")
 DATE_TEXT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^\d{1,2}/\d{1,2}/\d{4}$")
@@ -2011,6 +2011,45 @@ def _action_for(kind, lang):
 CATEGORIES = ("condformat", "names", "links", "formulas", "data",
               "structure", "other")
 
+# Category by finding-kind key, so the category filter works in
+# every language (matching translated substrings only covered it/en
+# and sent fr/es/de findings to "formulas").
+_KIND_CATEGORY = {
+    "kind_anomalous_date": "data", "kind_date_as_text": "data",
+    "kind_dup_key": "data", "kind_number_as_text": "data",
+    "kind_outlier": "data",
+    "kind_external_link": "links",
+    "kind_local_shadows": "names", "kind_named_broken": "names",
+    "kind_named_empty": "names", "kind_named_external": "names",
+    "kind_named_unused": "names",
+    "kind_formatting_beyond": "structure",
+    "kind_hidden_inventory": "structure",
+    "kind_hidden_range": "structure",
+    "kind_hidden_sheet_dep": "structure",
+    "kind_invisible_cell": "structure",
+    "kind_merged_range": "structure",
+    "kind_unlocked_cells": "structure",
+    "kind_unlocked_formulas": "structure",
+    "kind_very_hidden": "structure",
+}
+
+
+def _kind_key(kind, lang):
+    """i18n key of a translated finding kind (templates included)."""
+    for key, template in STRINGS.get(lang, {}).items():
+        if not key.startswith("kind_") or not isinstance(template, str):
+            continue
+        if "{" not in template:
+            if kind == template:
+                return key
+        else:
+            pattern = re.escape(template)
+            pattern = re.sub(r"\\\{\w+\\\}", ".+", pattern)
+            if re.fullmatch(pattern, kind):
+                return key
+    return None
+
+
 @functools.lru_cache(maxsize=None)
 def _category_for(kind, lang):
     action = _action_for(kind, lang)
@@ -2018,21 +2057,7 @@ def _category_for(kind, lang):
         return "condformat"
     if action == "names":
         return "names"
-    low = kind.lower()
-    for words, cat in ((("collegament", "link", "extern", "esterno"),
-                        "links"),
-                       (("duplicat", "anomalo", "outlier", "testo",
-                         "text", "data ", "date"), "data"),
-                       (("nascost", "hidden", "unita", "merged",
-                         "formattazione oltre", "formatting beyond",
-                         "sbloccate", "unlocked", "déverrouillées",
-                         "desbloqueadas", "entsperrte", "invisib",
-                         "unsichtbar"),
-                        "structure")):
-        if any(w in low for w in words):
-            return cat
-    return "formulas"
-
+    return _KIND_CATEGORY.get(_kind_key(kind, lang), "formulas")
 
 def grouped_report(cells, named, hidden, extra=None, lang="it",
                    progress=None):

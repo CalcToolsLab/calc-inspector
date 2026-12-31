@@ -4,7 +4,7 @@
              xmlns:dep="http://libreoffice.org/extensions/description/2011"
              xmlns:xlink="http://www.w3.org/1999/xlink">
  <identifier value="org.matteorossi.calc-inspector"/>
- <version value="0.15.6"/>
+ <version value="0.15.7"/>
  <display-name>
   <name lang="it">Calc Inspector</name>
   <name lang="en">Calc Inspector</name>

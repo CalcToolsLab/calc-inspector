@@ -1459,14 +1459,12 @@ class _Dialog:
                 text = line["text"]
                 cat = line.get("cat", "")
                 where, _, rest = text.partition(" — ")
-                where = where.replace("[SOSPETTO] ", "").replace(
-                    "[INFO] ", "").replace("[ERRORE] ", "").replace(
-                    "[CAUSA CICLO] ", "").replace("[CAUSA] ", "").replace(
-                    "[CAUSA CICLO] ", "").replace("[CAUSA] ", "")
+                # strip the leading [TAG] in every language
+                # ([CAUSA], [CAUSE], [URSACHE], [SUSPECT], ...)
+                where = re.sub(r"^\[[^\]]+\]\s*", "", where)
                 if not rest:
                     # error rows: "[CAUSE] Sheet!B2 #REF! =formula"
-                    clean = where.replace("[CAUSA CICLO] ", "").replace(
-                        "[CAUSA] ", "").strip()
+                    clean = where.strip()
                     where = clean
                     parts = clean.split(" ", 1)
                     where = parts[0]
@@ -1887,7 +1885,7 @@ class _Dialog:
                 self._analysis_cancelled(progress)
             except Exception:
                 self._analysis_failed(progress,
-                                      traceback.format_exc(limit=5))
+                                      tr(self.lang, "error_detail_intro") + "\n" + traceback.format_exc(limit=5))
         _ui_queue.put(slice_)
         _start_ui_pump(self.ctx, self)
 
@@ -1939,12 +1937,12 @@ class _Dialog:
                     self._apply()
                 except Exception:
                     _message(self.ctx, tr(self.lang, "error_title"),
-                             traceback.format_exc(limit=5))
+                             tr(self.lang, "error_detail_intro") + "\n" + traceback.format_exc(limit=5))
             _ui_queue.put(finish)
         except _Cancelled:
             _ui_queue.put(lambda: self._analysis_cancelled(progress))
         except Exception:
-            text = traceback.format_exc(limit=5)
+            text = tr(self.lang, "error_detail_intro") + "\n" + traceback.format_exc(limit=5)
             _ui_queue.put(lambda: self._analysis_failed(progress, text))
 
     def _apply(self):
@@ -2075,13 +2073,9 @@ class _Dialog:
                     continue
                 text = line["text"]
                 where, _, rest = text.partition(" — ")
-                where = where.replace("[SOSPETTO] ", "").replace(
-                    "[INFO] ", "").replace("[ERRORE] ", "").replace(
-                    "[CAUSA CICLO] ", "").replace("[CAUSA] ", "").replace(
-                    "[CAUSA CICLO] ", "").replace("[CAUSA] ", "")
+                where = re.sub(r"^\[[^\]]+\]\s*", "", where)
                 if not rest:
-                    clean = where.replace("[CAUSA CICLO] ", "").replace(
-                        "[CAUSA] ", "").strip()
+                    clean = where.strip()
                     parts = clean.split(" ", 1)
                     where = parts[0]
                     rest = parts[1] if len(parts) > 1 else ""
@@ -2777,7 +2771,7 @@ def _open_inspector(ctx):
         _open_dialogs.append(dialog)
         dialog.show()
     except Exception:
-        _message(ctx, tr(lang, "error_title"), traceback.format_exc(limit=5))
+        _message(ctx, tr(lang, "error_title"), tr(self.lang, "error_detail_intro") + "\n" + traceback.format_exc(limit=5))
 
 
 def _widths_file(ctx):
