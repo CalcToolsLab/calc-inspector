@@ -404,7 +404,8 @@ def _extract_gen(doc, only_sheet=None, progress=None):
              "very_hidden": set(), "cond_formats": [], "validations": [],
              "hidden_inventory": {}, "formatting_beyond": {},
              "cond_rules": [], "unlocked": {}, "invisible": [],
-             "formatting_empty": {}, "include_globals": include_globals}
+             "formatting_empty": {}, "formats": [],
+             "include_globals": include_globals}
     date_formats = {}
     try:
         number_formats = doc.NumberFormats
@@ -781,6 +782,19 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                 if reason:
                     extra["invisible"].append(
                         ((name, r, c), reason, (text or "")[:40], fmt))
+                # 44 sub 1/sub 11: number format of numeric content
+                # cells (formula results included), same fmt_cache
+                if number_formats is not None and num_fmt is not None \
+                        and not error and (r, c) not in text_pos:
+                    try:
+                        if num_fmt not in fmt_cache:
+                            fmt_cache[num_fmt] = number_formats.getByKey(
+                                num_fmt).FormatString or ""
+                        if fmt_cache[num_fmt]:
+                            extra["formats"].append(
+                                ((name, r, c), fmt_cache[num_fmt]))
+                    except Exception:
+                        pass
         if min_r is not None:
             # hidden rows/columns: a single pass (previously two)
             try:
@@ -2315,7 +2329,13 @@ class _Dialog:
                         self._select_line(sheet, sheet_name, line)
                         self._uncover_cell(sheet, r, c, vis_before)
                         if line.get("action") in (
-                                "condformat", "validation", "names"):
+                                "condformat", "validation", "names",
+                                "links"):
+                            try:
+                                controller.Frame.activate()
+                                controller.Frame.ContainerWindow.setFocus()
+                            except Exception:
+                                pass
                             _open_management(
                                 self.ctx, self.doc,
                                 line["action"], self.lang)
@@ -2804,11 +2824,36 @@ def _message(ctx, title, text):
 
 
 def _dispatch(ctx, doc, command):
-    """Run a .uno: command on the document; True if accepted."""
+    """Run a .uno: command on the document; True if accepted.
+
+    Field 1 Jan 2027 (41): executeDispatch from the Inspector
+    window could silently do nothing. Activate the document
+    frame first and dispatch through frame.queryDispatch (the
+    same route the menu uses); executeDispatch stays as fallback.
+    """
+    try:
+        frame = doc.CurrentController.Frame
+    except Exception:
+        return False
+    try:
+        frame.activate()
+    except Exception:
+        pass
+    try:
+        url = uno.createUnoStruct("com.sun.star.util.URL")
+        url.Complete = command
+        transformer = ctx.ServiceManager.createInstanceWithContext(
+            "com.sun.star.util.URLTransformer", ctx)
+        ok, url = transformer.parseStrict(url)
+        disp = frame.queryDispatch(url, "", 0)
+        if disp is not None:
+            disp.dispatch(url, ())
+            return True
+    except Exception:
+        pass
     try:
         helper = ctx.ServiceManager.createInstanceWithContext(
             "com.sun.star.frame.DispatchHelper", ctx)
-        frame = doc.CurrentController.Frame
         result = helper.executeDispatch(frame, command, "", 0, ())
         return result is not None
     except Exception:
@@ -2823,6 +2868,9 @@ _MGMT_TITLES = {
                    "gültigkeit"),
     "names": ("gestisci nomi", "gestione nomi", "manage names",
               "gérer les noms", "administrar nombres", "namen verwalten"),
+    "links": ("collegamenti a file esterni", "links to external files",
+              "liens vers des fichiers externes",
+              "enlaces a archivos externos", "verknüpfungen zu externen"),
 }
 
 
@@ -2856,6 +2904,9 @@ def _open_management(ctx, doc, action, lang):
         _dispatch(ctx, doc, ".uno:ConditionalFormatManagerDialog")
     elif action == "validation":
         _dispatch(ctx, doc, ".uno:DataDataValidity")
+    elif action == "links":
+        # 41: native Edit > Links to External Files
+        _dispatch(ctx, doc, ".uno:EditLinks")
     else:  # names: try the known commands, in order
         for cmd in (".uno:ManageNames", ".uno:DefineName",
                     ".uno:NameDefine", ".uno:DefineNames"):

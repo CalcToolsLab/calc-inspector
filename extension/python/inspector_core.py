@@ -216,6 +216,81 @@ def is_date_format(fmt, fmt_type=None):
                 and ":" not in cleaned)
 
 
+INNOCUOUS_CONSTANTS = {0.0, 1.0, 2.0, 7.0, 12.0, 24.0, 60.0, 100.0, 365.0}
+
+def _format_sections(fmt):
+    secs, cur, inq, esc = [], "", False, False
+    for ch in fmt or "":
+        if esc: cur+=ch; esc=False; continue
+        if ch=="\\": cur+=ch; esc=True; continue
+        if ch=='"': inq=not inq
+        if ch==";" and not inq: secs.append(cur); cur=""
+        else: cur+=ch
+    secs.append(cur); return secs
+
+def format_hides_value(fmt, value):
+    """44 sub 1: applicable format section shows nothing for value.
+    Returns 'all'|'positive'|'negative'|'zero' or None. Deterministic:
+    ;;;, empty sections (0.00;;0.00 hides negatives), quoted-empty
+    conditional sections ([>0]""), section of literal text only."""
+    if not fmt or isinstance(value, bool) or \
+            not isinstance(value, (int, float)) or value != value or \
+            value in (float("inf"), float("-inf")):
+        return None
+    if fmt.strip().lower() in ("general", "standard", "@"):
+        return None
+    secs=_format_sections(fmt)
+    # conditional sections
+    chosen=None; has_cond=False
+    for sec in secs:
+        m=re.match(r"\s*\[(>=|<=|<>|>|<|=)\s*(-?[\d.,]+)\]", sec)
+        if m:
+            has_cond=True
+            try: lim=float(m.group(2).replace(",","."))
+            except ValueError: continue
+            ok={">":value>lim,"<":value<lim,">=":value>=lim,"<=":value<=lim,"=":value==lim,"<>":value!=lim}[m.group(1)]
+            if ok: chosen=sec; break
+    if chosen is None and has_cond:
+        # no condition matched: last unconditional section, if any
+        rest=[x for x in secs if not re.match(r"\s*\[(>=|<=|<>|>|<|=)",x)]
+        if not rest: return None
+        chosen=rest[-1]
+    if chosen is None:
+        if len(secs)==1: chosen=secs[0]
+        elif len(secs)==2: chosen=secs[0] if value>=0 else secs[1]
+        else: chosen=secs[0] if value>0 else secs[1] if value<0 else secs[2]
+    body=re.sub(r"\[[^\]]*\]","",chosen)
+    body=re.sub(r'"[^"]*"',"",body)
+    body=re.sub(r"\\.","",body).strip()
+    if re.search(r"[0#?]",body): return None
+    if "@" in body: return None
+    # A hiding section must be empty/quoted-empty, or literal-only
+    # alongside a numeric section.  Named/date formats (General,
+    # DD/MM/YYYY, ...) have no empty section and no numeric
+    # placeholder section: they show the value, never flag them.
+    def _plain(sec):
+        return re.sub(r'\[[^\]]*\]|"[^"]*"|\\.', "", sec).strip()
+    has_numeric_section = any(re.search(r"[0#?]", _plain(sec))
+                              for sec in secs)
+    chosen_plain = _plain(chosen)
+    if not has_numeric_section and not (
+            len(secs) >= 2 and not chosen_plain):
+        return None
+    if chosen_plain and not has_numeric_section:
+        return None
+    # empty / literal-only section: value not shown
+    if value==0: return "zero"
+    return "positive" if value>0 else "negative"
+
+def scientific_or_fraction_format(fmt):
+    """44 sub 11: 'scientific'|'fraction'|None, outside quotes."""
+    if not fmt: return None
+    body=re.sub(r'"[^"]*"|\[[^\]]*\]|\\.'," ",fmt)
+    if re.search(r"[0#?](?:\.[0#?]*)?[Ee][+-][0#?]",body): return "scientific"
+    if re.search(r"[#?0]+\s*/\s*[#?0]+",body): return "fraction"
+    return None
+
+
 @functools.lru_cache(maxsize=100000)
 def _strip_strings(formula):
     return re.sub(r'"[^"]*"', '""', formula)
@@ -920,13 +995,23 @@ def analyse(cells, named, hidden, extra=None, lang="it",
     extra = extra or {}
     # grouped_report and structured_rows ask for the same analysis
     # on the same objects: reuse it instead of recomputing.
-    key = (id(cells), id(named), id(hidden), id(extra), lang, len(cells),
-           extra.get("include_globals", True))
+    # Identity, with references kept alive in the entry: keying on
+    # id() alone is unsafe, a freed temporary extra/named/hidden
+    # dict can have its id reused by the next call's dict and the
+    # stale result would be returned (field failure 1 Jan 2027 on
+    # Windows: ;;; test got the previous call's format-hides row,
+    # partial-hide test got the previous invisible row).
     hit = _analyse_cache.get("entry")
-    if hit and hit[0] == key and hit[1] is cells:
-        return list(hit[2])
+    if hit and hit[0] is cells and hit[1] is named and \
+            hit[2] is hidden and hit[3] is extra and \
+            hit[4] == lang and hit[5] == len(cells) and \
+            hit[6] == extra.get("include_globals", True):
+        return list(hit[7])
     result = _analyse(cells, named, hidden, extra, lang, progress)
-    _analyse_cache["entry"] = (key, cells, result)
+    _analyse_cache["entry"] = (cells, named, hidden, extra, lang,
+                                len(cells),
+                                extra.get("include_globals", True),
+                                result)
     return list(result)
 
 
@@ -1113,7 +1198,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                 body = RANGE_RE.sub("", body)
                 body = SINGLE_RE.sub("", body)
                 magic = [x for x in re.findall(r"(?<![\w$.])(\d+(?:\.\d+)?)(?![\w(])", body)
-                         if float(x) not in (0, 1, 100)]
+                         if float(x) not in INNOCUOUS_CONSTANTS]
                 if magic:
                     problems.append(("SOSPETTO", where,
                                      tr(lang, "kind_magic_number"),
@@ -1581,6 +1666,80 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
         problems.append(("SOSPETTO", where_of(node_i),
                          tr(lang, "kind_invisible_cell"), detail_i, node_i))
 
+
+    # ---------- 44 sub 6: merged cells inside a data block ----------
+    # Title merges sit at the top / span labels with no data below in
+    # the same columns; a merge with content both above and below in
+    # its column (or left and right in its row, away from row 1)
+    # breaks sorting/filtering/pivot. One finding per merged node
+    # not already reported via a formula range.
+    _merged_reported = {p[4] for p in problems
+                        if p[2] == tr(lang, "kind_merged_range")}
+    _col_span, _row_span = {}, {}
+    for (sh, r, c) in cells:
+        a = _col_span.setdefault((sh, c), [r, r]); a[0]=min(a[0],r); a[1]=max(a[1],r)
+        b = _row_span.setdefault((sh, r), [c, c]); b[0]=min(b[0],c); b[1]=max(b[1],c)
+    for (sheet_m, r_m, c_m), cell_m in sorted(cells.items()):
+        if not cell_m.get("merged") or (sheet_m, r_m, c_m) in _merged_reported:
+            continue
+        cs = _col_span[(sheet_m, c_m)]; rs = _row_span[(sheet_m, r_m)]
+        in_col = cs[0] < r_m < cs[1]
+        in_row = r_m > 0 and rs[0] < c_m < rs[1]
+        if in_col or in_row:
+            problems.append(("SOSPETTO", where_of((sheet_m, r_m, c_m)),
+                             tr(lang, "kind_merged_in_data"),
+                             tr(lang, "detail_merged_in_data",
+                                text=(cell_m.get("text") or "")[:40]),
+                             (sheet_m, r_m, c_m)))
+    # ---------- 44 sub 1 + sub 11: number formats ----------
+    # extra["formats"]: [(node, format_string)] numeric content cells
+    _fmt_by_col = {}
+    for node_f, fmt_f in extra.get("formats") or []:
+        _fmt_by_col.setdefault((node_f[0], node_f[2]), []).append((node_f, fmt_f))
+    for node_f, fmt_f in extra.get("formats") or []:
+        cell_f = cells.get(node_f)
+        if cell_f is None or cell_f.get("error") or \
+                cell_f.get("type") in ("TEXT", "EMPTY"):
+            continue
+        hides = format_hides_value(fmt_f, cell_f.get("value"))
+        if hides:
+            # One finding per cell for a hiding format: if extraction
+            # already reported this node invisible-by-format (;;; or
+            # a partial hide whose applicable section is empty), that
+            # row stands and no second format-hides row is added,
+            # even if the two extractions spell the format
+            # differently.  Without that invisible row, ;;; and
+            # partial hides alike get the format-hides finding here,
+            # so a missed extraction never means a silent cell.
+            already_invisible = node_f in {
+                n_i for n_i, r_i, _t_i, _f_i
+                in (extra.get("invisible") or []) if r_i == "format"}
+            if not already_invisible:
+                problems.append(("SOSPETTO", where_of(node_f),
+                                 tr(lang, "kind_format_hides"),
+                                 tr(lang, "detail_format_hides",
+                                    what=tr(lang, "hides_" + hides),
+                                    fmt=fmt_f,
+                                    text=(cell_f.get("text") or "")[:40]),
+                                 node_f))
+            continue
+        kind_sf = scientific_or_fraction_format(fmt_f)
+        if kind_sf:
+            # amounts column: at least 3 numeric cells in the column
+            # and this format is the minority (others plain/currency),
+            # or the value itself looks like money (2 decimals)
+            col_f = _fmt_by_col.get((node_f[0], node_f[2]), [])
+            others = [f for n, f in col_f
+                      if n != node_f and not scientific_or_fraction_format(f)]
+            if len(col_f) >= 3 and len(others) >= 2:
+                problems.append(("SOSPETTO", where_of(node_f),
+                                 tr(lang, "kind_sci_fraction_amount"),
+                                 tr(lang, "detail_sci_fraction_amount",
+                                    what=tr(lang, "fmt_" + kind_sf),
+                                    fmt=fmt_f,
+                                    text=(cell_f.get("text") or "")[:40]),
+                                 node_f))
+
     # ---------- Hidden inventory / formatting beyond the data ----------
     for sheet_i, inv in sorted((extra.get("hidden_inventory") or {}).items()):
         mr, fr, mc, fc, first = inv[:5]
@@ -2000,6 +2159,8 @@ def _action_for(kind, lang):
             pass
     if tr(lang, "data_validation") in kind:
         return "validation"
+    if kind == tr(lang, "kind_external_link"):
+        return "links"
     for key in ("kind_named_broken", "kind_named_unused",
                 "kind_named_empty", "kind_named_external",
                 "kind_local_shadows"):
@@ -2030,7 +2191,8 @@ _KIND_CATEGORY = {
     "kind_hidden_range": "structure",
     "kind_hidden_sheet_dep": "structure",
     "kind_invisible_cell": "structure",
-    "kind_merged_range": "structure",
+    "kind_merged_range": "structure", "kind_merged_in_data": "structure",
+    "kind_format_hides": "structure", "kind_sci_fraction_amount": "data",
     "kind_unlocked_cells": "structure",
     "kind_unlocked_formulas": "structure",
     "kind_very_hidden": "structure",
@@ -2179,14 +2341,19 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
         # cell reference (after "[CAUSE] "), in every language
         indent = " " * (len(label) + 4)
         _cause_idx = len(lines)
+        _ext = any(tr(lang, "kind_external_link") in reasons.get(n, [])
+                   for n in comp)
         lines.append({"cat": "ERRORE", "node": comp[0], "section": "",
                       "where": " <-> ".join(where_of(n) for n in comp),
-                      "category": "formulas",
+                      "category": "links" if _ext else "formulas",
+                      "action": "links" if _ext else None,
                       "text": f"[{label}] " + " <-> ".join(describe(n) for n in comp)})
         for steps, n in _children.get(i, []):
+            _ext_n = tr(lang, "kind_external_link") in reasons.get(n, [])
             lines.append({"cat": "ERRORE", "node": n, "section": "",
                           "where": f"→ {where_of(n)}",
-                          "category": "formulas",
+                          "category": "links" if _ext_n else "formulas",
+                          "action": "links" if _ext_n else None,
                           "text": f"{indent}↳ {tr(lang, 'propagated')} ({steps} "
                                   f"{tr(lang, 'step' if steps == 1 else 'steps')}): "
                                   f"{describe(n)}"})
@@ -2215,7 +2382,9 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
 
     others = [p for p in problems
               if p[0] in ("SOSPETTO", "INFO")
-              or (p[0] == "ERRORE" and p[4] is not None)]
+              or (p[0] == "ERRORE" and p[4] is not None)
+              or (p[0] == "COLLEGAMENTO" and p[4] is not None
+                  and not cells.get(p[4], {}).get("error"))]
     if others:
         blank("SOSPETTO")
         lines.append({"cat": "SOSPETTO", "node": None, "section": "other",
@@ -2223,7 +2392,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
         lines.append({"cat": "SOSPETTO", "node": None, "section": "other",
                       "text": tr(lang, "other_problems")})
         blank("SOSPETTO")
-    order = {"ERRORE": 0, "SOSPETTO": 1, "INFO": 2}
+    order = {"ERRORE": 0, "COLLEGAMENTO": 1, "SOSPETTO": 1, "INFO": 2}
     prev_sev = None
     _others_sorted = sorted(others, key=lambda p: (order[p[0]], p[1]))
     for _i, prob in enumerate(_others_sorted):
@@ -2244,7 +2413,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
                     if n_down > 6 else ""
                 suffix = tr(lang, "downstream_suffix", n=n_down,
                             shown=shown, more=more)
-        lines.append({"cat": sev, "node": node, "section": "",
+        lines.append({"cat": "SOSPETTO" if sev == "COLLEGAMENTO" else sev, "node": node, "section": "",
                       "where": where,
                       "cells": prob_cells,
                       "ranges": prob_ranges,

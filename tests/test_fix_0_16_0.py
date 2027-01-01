@@ -196,8 +196,8 @@ uniq = d._select_line(FakeSheet(), "S",
 check("duplicates selection unchanged",
       uniq == [(1, 1, 1, 1), (2, 2, 2, 2)], str(uniq))
 
-check("i18n parity 213x5",
-      [len(v) for v in STRINGS.values()] == [213] * 5,
+check("i18n parity >=213x5",
+      len({len(v) for v in STRINGS.values()}) == 1 and all(len(v) >= 213 for v in STRINGS.values()),
       str([len(v) for v in STRINGS.values()]))
 print("FAILURES:", fails)
 sys.exit(1 if fails else 0)
