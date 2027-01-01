@@ -60,7 +60,9 @@ Errori raggruppati per causa radice — un clic e sei sulla cella:
   valuta mista o senza simbolo, arrotondamento visivo fuorviante,
   numeri come testo fuori dalle somme, seriali data come numeri
   (o importi come date), celle unite nei dati, formato
-  scientifico/frazione su importi
+  scientifico/frazione su importi; segnali deboli Info per stili,
+  bordi/sfondi o locale di formato incoerenti in colonna e colonne
+  troppo strette per i valori (###)
 - Formule molto lunghe, `SE` annidati in profondità, riferimenti
   misti incoerenti in un blocco copiato
 

@@ -327,6 +327,17 @@ def currency_of_format(fmt):
     return m.group(1) if m else None
 
 
+def format_locale(fmt):
+    """44 sub 9: explicit locale code of a format ([$$-409],
+    [$\u20ac-407], [$-411]DD/MM/YYYY) or None.  LibreOffice writes
+    the Windows LCID in hex after the currency/language token;
+    [$-x-sysdate] and friends carry no numeric locale."""
+    if not fmt:
+        return None
+    m = re.search(r"\[\$[^\]-]*-([0-9A-Fa-f]{3,4})\]", fmt)
+    return m.group(1).upper() if m else None
+
+
 def is_percent_format(fmt):
     """44 sub 3: % outside quoted text / bracket sections."""
     return bool(fmt) and "%" in _fmt_body(fmt)
@@ -2173,6 +2184,118 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                             text=(cells[node_5].get("text") or "").strip()),
                          node_5))
 
+    # ---------- 44 sub 12/8/9/7: weak signals, Info only ----------
+    # Column-context like sub 2/3/4/10: dominant pattern (>=4
+    # data cells, >=60%) and a small minority breaking it.
+    # Uniform columns are never flagged; headers (row 1) and
+    # error/empty cells do not vote.  extra["cell_styles"]:
+    # [(node, style_name)]; extra["cell_visual"]: [(node,
+    # (background, border_signature))]; extra["col_widths"]:
+    # {(sheet, col): width_1_100mm}.
+    def _weak_minority(entries):
+        """entries [(node, key)] -> (dominant_key, [minority nodes])"""
+        by_col = {}
+        for node_w, key_w in entries:
+            cell_w = cells.get(node_w)
+            if cell_w is None or cell_w.get("error") or \
+                    node_w[1] == 0 or \
+                    cell_w.get("type") in ("EMPTY", "TEXT"):
+                continue
+            by_col.setdefault((node_w[0], node_w[2]),
+                              []).append((node_w, key_w))
+        out = []
+        for _col, items in by_col.items():
+            if len(items) < 5:
+                continue
+            counts = Counter(k for _n, k in items)
+            dom, dom_n = counts.most_common(1)[0]
+            minority = [(n, k) for n, k in items if k != dom]
+            if dom_n >= 4 and dom_n >= 0.6 * len(items) and \
+                    0 < len(minority) <= max(1, dom_n // 3):
+                out.append((dom, minority))
+        return out
+
+    _style_flagged = set()
+    for _dom, _minority in _weak_minority(
+            [(n, str(v or "")) for n, v in
+             (extra.get("cell_styles") or [])]):
+        for node_w, style_w in _minority:
+            _style_flagged.add(node_w)
+            problems.append(
+                ("INFO", where_of(node_w),
+                 tr(lang, "kind_style_inconsistent"),
+                 tr(lang, "detail_style_inconsistent",
+                    style=style_w or "?", dom=_dom or "?"),
+                 node_w))
+    for _dom, _minority in _weak_minority(
+            [(n, tuple(v) if isinstance(v, (list, tuple)) else v)
+             for n, v in (extra.get("cell_visual") or [])]):
+        for node_w, _vis in _minority:
+            if node_w in _style_flagged:
+                continue  # same cell, one weak signal is enough
+            problems.append(
+                ("INFO", where_of(node_w),
+                 tr(lang, "kind_border_bg_inconsistent"),
+                 tr(lang, "detail_border_bg_inconsistent"),
+                 node_w))
+    # sub 9: explicit format locale breaking the column locale.
+    # Only cells carrying an explicit locale vote: a lone foreign
+    # format in an otherwise implicit column is a choice, not a
+    # signal; 4+ of one locale and a minority of another is.
+    # currency formats excluded: mixed currency is sub 10, a
+    # second locale row on the same cell would be noise
+    _fmt_by_node = dict(_formats)
+    _locale_entries = [(n, loc) for n, loc in
+                       (extra.get("format_locales") or [])
+                       if loc and not currency_of_format(
+                           _fmt_by_node.get(n, ""))]
+    if not _locale_entries:
+        _locale_entries = [(n, format_locale(f)) for n, f in _formats
+                           if format_locale(f)
+                           and not currency_of_format(f)]
+    for _dom, _minority in _weak_minority(_locale_entries):
+        for node_w, loc_w in _minority:
+            problems.append(
+                ("INFO", where_of(node_w),
+                 tr(lang, "kind_format_locale"),
+                 tr(lang, "detail_format_locale",
+                    loc=loc_w, dom=_dom),
+                 node_w))
+    # sub 7: column too narrow, value shown as ###.  Calc gives
+    # the formatted text, not the ### glyphs, so estimate the
+    # rendered width: ~0.55 em per character at the cell font
+    # height (extra["col_widths"] in 1/100 mm, font height in
+    # extra["cell_font_heights"] pt, default 11).  Only numeric
+    # / date cells: text spills into empty neighbours instead.
+    _widths = extra.get("col_widths") or {}
+    _heights = extra.get("cell_font_heights") or {}
+    if _widths:
+        _narrow_by_col = {}
+        for node_w, cell_w in cells.items():
+            width_w = _widths.get((node_w[0], node_w[2]))
+            if not width_w or cell_w.get("error") or \
+                    cell_w.get("type") in ("TEXT", "EMPTY"):
+                continue
+            text_w = (cell_w.get("text") or "").strip()
+            if not text_w:
+                continue
+            height_w = _heights.get(node_w) or 11
+            est_w = len(text_w) * 0.55 * height_w * 0.3528 * 100
+            if text_w.startswith("###") or est_w > width_w * 1.05:
+                _narrow_by_col.setdefault(
+                    (node_w[0], node_w[2]), []).append(node_w)
+        for (sheet_w, col_w), nodes_w in sorted(
+                _narrow_by_col.items()):
+            nodes_w.sort()
+            problems.append(
+                ("INFO", where_of(nodes_w[0]),
+                 tr(lang, "kind_column_narrow"),
+                 tr(lang, "detail_column_narrow",
+                    col=col_name(col_w), n=len(nodes_w)),
+                 nodes_w[0], None,
+                 [(sheet_w, nodes_w[0][1], col_w,
+                   nodes_w[-1][1], col_w)]))
+
     # ---------- Hidden inventory / formatting beyond the data ----------
     for sheet_i, inv in sorted((extra.get("hidden_inventory") or {}).items()):
         mr, fr, mc, fc, first = inv[:5]
@@ -2629,6 +2752,10 @@ _KIND_CATEGORY = {
     "kind_percent_suspect": "data", "kind_currency_mixed": "data",
     "kind_rounding_display": "data", "kind_number_text_format": "data",
     "kind_date_serial": "data",
+    "kind_style_inconsistent": "structure",
+    "kind_border_bg_inconsistent": "structure",
+    "kind_format_locale": "structure",
+    "kind_column_narrow": "structure",
     "kind_unlocked_cells": "structure",
     "kind_unlocked_formulas": "structure",
     "kind_very_hidden": "structure",

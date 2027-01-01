@@ -405,6 +405,9 @@ def _extract_gen(doc, only_sheet=None, progress=None):
              "hidden_inventory": {}, "formatting_beyond": {},
              "cond_rules": [], "unlocked": {}, "invisible": [],
              "formatting_empty": {}, "formats": [],
+             "cell_styles": [], "cell_visual": [],
+             "format_locales": [],
+             "col_widths": {}, "cell_font_heights": {},
              "include_globals": include_globals}
     date_formats = {}
     try:
@@ -573,6 +576,7 @@ def _extract_gen(doc, only_sheet=None, progress=None):
             except Exception:
                 protected = False
         fmt_cache = {}
+        fmt_locale_cache = {}
         # formatted ranges for formatting beyond/near the data
         # (see _formatted_ranges: queryContentCells with the
         # formatting flags returns no ranges in LibreOffice)
@@ -602,11 +606,13 @@ def _extract_gen(doc, only_sheet=None, progress=None):
             try:
                 (text, value, error, merged, validation,
                  num_fmt, char_hidden, char_c, back_c,
-                 transp) = cell.getPropertyValues(
+                 transp, cell_style, table_border,
+                 char_height) = cell.getPropertyValues(
                     ("String", "Value", "Error", "IsMerged",
                      "Validation", "NumberFormat", "CharHidden",
                      "CharColor", "CellBackColor",
-                     "IsCellBackgroundTransparent"))
+                     "IsCellBackgroundTransparent", "CellStyle",
+                     "TableBorder", "CharHeight"))
             except Exception:
                 text, value, error = cell.String, cell.Value, cell.Error
                 try:
@@ -623,6 +629,7 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                     num_fmt = None
                 char_hidden, char_c, back_c, transp = \
                     False, -1, -1, True
+                cell_style, table_border, char_height = "", None, None
             if text is None:
                 try: text = cell.String
                 except Exception: text = ""
@@ -723,6 +730,42 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                 "merged": bool(merged),
             }
             cells[(name, r, c)] = info
+            # 44 sub 12/8/7 weak signals, same pass: cell style
+            # name, background/border signature, font height.
+            try:
+                if cell_style is None:
+                    cell_style = cell.CellStyle
+                extra["cell_styles"].append(
+                    ((name, r, c), str(cell_style or "")))
+            except Exception:
+                pass
+            try:
+                if back_c is None:
+                    back_c = cell.CellBackColor
+                if transp is None:
+                    transp = bool(cell.IsCellBackgroundTransparent)
+                if table_border is None:
+                    try: table_border = cell.TableBorder
+                    except Exception: table_border = None
+                _bg = -1 if transp else int(back_c)
+                _sides = []
+                for _side in ("LeftLine", "RightLine", "TopLine",
+                              "BottomLine"):
+                    _line = getattr(table_border, _side, None) \
+                        if table_border is not None else None
+                    _sides.append(int(getattr(
+                        _line, "LineWidth", 0) or 0)
+                        if _line is not None else 0)
+                extra["cell_visual"].append(
+                    ((name, r, c), (_bg, tuple(_sides))))
+            except Exception:
+                pass
+            try:
+                if char_height:
+                    extra["cell_font_heights"][(name, r, c)] = \
+                        float(char_height)
+            except Exception:
+                pass
             # unlocked and invisible in the same pass (previously
             # a second full pass over all cells)
             if protected:
@@ -809,6 +852,26 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                         extra["formats"].append(
                             ((name, r, c),
                              fmt_cache[num_fmt] or "General"))
+                        # 44 sub 9: locale is a NumberFormat
+                        # property; FormatString has no [$-409]
+                        # for plain date/number formats (field
+                        # sheet 37 zero). Cache per format key.
+                        if num_fmt not in fmt_locale_cache:
+                            _loc = ""
+                            try:
+                                _l = number_formats.getByKey(
+                                    num_fmt).Locale
+                                _loc = "-".join(x for x in (
+                                    getattr(_l, "Language", ""),
+                                    getattr(_l, "Country", ""))
+                                    if x)
+                            except Exception:
+                                _loc = ""
+                            fmt_locale_cache[num_fmt] = _loc
+                        if fmt_locale_cache[num_fmt]:
+                            extra["format_locales"].append(
+                                ((name, r, c),
+                                 fmt_locale_cache[num_fmt]))
                     except Exception:
                         # Default format key lookup can fail:
                         # plain cell, still census it as General
@@ -834,6 +897,10 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                             first = (name, r, min_c)
                 for c in range(min_c, max_c + 1):
                     col = sheet.Columns.getByIndex(c)
+                    try:
+                        extra["col_widths"][(name, c)] = int(col.Width)
+                    except Exception:
+                        pass
                     if not col.IsVisible:
                         hidden_cols.add(c)
                         if getattr(col, "IsFiltered", False):

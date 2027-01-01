@@ -61,7 +61,9 @@ Errors grouped by root cause — one click takes you to the cell:
   or missing currency, misleading display rounding, numbers stored
   as text that sums skip, date serials shown as plain numbers (or
   amounts shown as dates), merged cells inside data, and
-  scientific/fraction formats in amount columns
+  scientific/fraction formats in amount columns; weak Info signals
+  for inconsistent cell styles, borders/backgrounds or format
+  locales in a column, and columns too narrow for their values (###)
 - A **Performance** view: volatile cascades, repeated subexpressions,
   linear exact lookups on large ranges, inflated used areas
 
