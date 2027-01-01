@@ -693,18 +693,22 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                     pass
             try:
                 if validation is not None and \
-                        str(validation.Type) not in ("ANY", "0"):
+                        _enum_name(validation.Type) not in ("ANY", "0", ""):
                     _vf = getattr(validation, "Formula1", "") or ""
-                    _vop = str(getattr(validation, "Operator", "")) \
-                        .rsplit(".", 1)[-1].strip().upper()
+                    _vop = _enum_name(getattr(validation, "Operator", ""))
                     _vops = {"EQUAL": "=", "NOT_EQUAL": "<>",
                              "GREATER": ">", "GREATER_EQUAL": ">=",
                              "LESS": "<", "LESS_EQUAL": "<="}
                     if _vf and _vf[0] not in "<>=" and _vop in _vops:
                         _vf = _vops[_vop] + _vf
+                    _vtype = _enum_name(getattr(validation, "Type", ""))
+                    _vf2 = getattr(validation, "Formula2", "") or ""
                     extra["validations"].append(
                         (name, f"{inspector_core.col_name(c)}{r + 1}",
-                         _vf, [(r, c, r, c)]))
+                         _vf, [(r, c, r, c)],
+                         (_vtype, _vop,
+                          getattr(validation, "Formula1", "") or "",
+                          _vf2)))
             except Exception:
                 pass
             info = {
@@ -1046,6 +1050,7 @@ class _WindowListener(unohelper.Base, XWindowListener):
     def windowMoved(self, event):
         try:
             self.handler._update_arrows()
+            self.handler._place_detective()
         except Exception:
             pass
 
@@ -1291,6 +1296,129 @@ class _CancelListener(unohelper.Base, XActionListener):
         pass
 
 
+class _DetectiveDialog:
+    """40/42 contextual window (field 1 Jan 2027).
+
+    The Detective buttons used to sit permanently in the main
+    window: easy to miss, and they acted on whatever line was
+    last selected, so Trace error could jump to another sheet
+    (28 -> 29) when the stale selection was an invalid-data
+    row there. Now they live in this small separate window,
+    shown only when an error / invalid-data row is clicked,
+    labelled with that cell, acting on that exact snapshot.
+    """
+
+    def __init__(self, owner):
+        self.owner = owner
+        ctx, lang = owner.ctx, owner.lang
+        smgr = ctx.ServiceManager
+        model = smgr.createInstanceWithContext(
+            "com.sun.star.awt.UnoControlDialogModel", ctx)
+        model.Width, model.Height = 316, 74
+        model.Title = tr(lang, "det_title")
+        try:
+            model.BackgroundColor = 0xF2F2F2
+        except Exception:
+            pass
+        def add(kind, name, x, y, w, h, **props):
+            ctrl = model.createInstance(
+                f"com.sun.star.awt.UnoControl{kind}Model")
+            ctrl.PositionX, ctrl.PositionY = x, y
+            ctrl.Width, ctrl.Height = w, h
+            for k, v in props.items():
+                try:
+                    setattr(ctrl, k, v)
+                except Exception:
+                    pass
+            model.insertByName(name, ctrl)
+            return ctrl
+        add("FixedText", "lblDetWhere", 0, 0, 316, 18,
+            Label="", Align=1, FontHeight=11, FontWeight=150,
+            TextColor=0xFFFFFF, BackgroundColor=0x2F5496)
+        self.buttons = {}
+        for name, key, command in (
+                ("btnDetError", "det_error", "detective:error"),
+                ("btnDetPrec", "det_prec", "detective:precedents"),
+                ("btnDetDep", "det_dep", "detective:dependents"),
+                ("btnDetInvalid", "det_invalid", "detective:invalid"),
+                ("btnDetClear", "det_clear", "detective:clear"),
+                ("btnDetClose", "close", "detective:close")):
+            add("Button", name, 8, 26, 96, 18,
+                Label=tr(lang, key), ActionCommand=command)
+            self.buttons[name] = command
+        self.dialog = smgr.createInstanceWithContext(
+            "com.sun.star.awt.UnoControlDialog", ctx)
+        model.PositionX, model.PositionY = -3000, -3000
+        self.dialog.setModel(model)
+        toolkit = smgr.createInstanceWithContext(
+            "com.sun.star.awt.Toolkit", ctx)
+        self.dialog.createPeer(toolkit, None)
+        self.dialog.setPosSize(-3000, -3000, 0, 0, 3)
+        self.dialog.setVisible(False)
+        self.listeners = []
+        for name, command in self.buttons.items():
+            listener = _Listener(owner, command)
+            self.listeners.append(listener)
+            self.dialog.getControl(name).addActionListener(listener)
+        self.top_listener = _TopListener(self)
+        try:
+            self.dialog.addTopWindowListener(self.top_listener)
+        except Exception:
+            pass
+        self.visible = False
+
+    def show(self, mode, where):
+        # error: trace/precedents/dependents + clear/close;
+        # invalid: mark invalid + clear/close. Nothing else.
+        names = (("btnDetError", "btnDetPrec", "btnDetDep",
+                  "btnDetClear", "btnDetClose")
+                 if mode == "error" else
+                 ("btnDetInvalid", "btnDetClear", "btnDetClose"))
+        try:
+            self.dialog.getControl("lblDetWhere").Model.Label = \
+                f"{tr(self.owner.lang, 'det_title')}: {where}"
+        except Exception:
+            pass
+        # model units -> pixels via the label's peer size ratio
+        try:
+            lbl = self.dialog.getControl("lblDetWhere").PosSize
+            scale = lbl.Width / 316.0 if lbl.Width else 2.0
+        except Exception:
+            scale = 2.0
+        for name in self.buttons:
+            ctrl = self.dialog.getControl(name)
+            if name not in names:
+                ctrl.setVisible(False)
+                continue
+            idx = names.index(name)
+            x = (8 + (idx % 3) * 102) * scale
+            y = (26 + (idx // 3) * 22) * scale
+            ctrl.setPosSize(int(x), int(y), int(96 * scale),
+                            int(18 * scale), 15)
+            ctrl.setVisible(True)
+        try:
+            size = self.dialog.PosSize
+            height = int((74 if mode == "error" else 52) * scale)
+            self.dialog.setPosSize(size.X, size.Y, size.Width,
+                                   height, 15)
+        except Exception:
+            pass
+        self.visible = True
+        self.owner._place_detective()
+        self.dialog.setVisible(True)
+
+    def close(self):
+        self.owner._hide_detective()
+
+    def hide(self):
+        self.visible = False
+        try:
+            self.dialog.setVisible(False)
+        except Exception:
+            pass
+
+
+
 class _Dialog:
     def __init__(self, ctx, doc, lang="it", scope_sheet=None):
         self.ctx, self.doc, self.lang = ctx, doc, lang
@@ -1490,6 +1618,7 @@ class _Dialog:
                 ctrl = self.dialog.getControl(name)
                 ctrl.setPosSize(x, btn_y, w, ctrl.PosSize.Height, 15)
                 x += w + gap
+            self._place_detective()
             # repaint whole window: resize artefacts otherwise stay
             try:
                 rect = uno.createUnoStruct(
@@ -1716,6 +1845,7 @@ class _Dialog:
         finally:
             self._animating = False
         self._update_arrows()
+        self._place_detective()
 
     def move_right(self):
         self._move_to("right")
@@ -1946,9 +2076,58 @@ class _Dialog:
 
     def close(self):
         # reuse: hide without destroying, no flash on reopening
+        self._hide_detective()
         _save_column_widths(self.ctx, getattr(self, "grid", None))
         try:
             self.dialog.setVisible(False)
+        except Exception:
+            pass
+
+
+    def _detective_mode(self, line):
+        """'error' / 'invalid' / None for a clicked line."""
+        if not line or not line.get("node"):
+            return None
+        if line.get("kind") == tr(self.lang, "kind_invalid_data"):
+            return "invalid"
+        if line.get("cat") == "ERRORE":
+            return "error"
+        return None
+
+    def _show_detective(self, line):
+        mode = self._detective_mode(line)
+        if mode is None:
+            self._hide_detective()
+            return
+        # snapshot: buttons act on this exact line/cell, never
+        # on a stale selection or the grid's current row
+        self._det_line = dict(line)
+        if getattr(self, "_det_dialog", None) is None:
+            self._det_dialog = _DetectiveDialog(self)
+        where = line.get("where") or ""
+        where = where.replace("→ ", "").strip()
+        self._det_dialog.show(mode, where)
+
+    def _hide_detective(self):
+        self._det_line = None
+        det = getattr(self, "_det_dialog", None)
+        if det is not None:
+            det.hide()
+
+    def _place_detective(self):
+        det = getattr(self, "_det_dialog", None)
+        if det is None or not getattr(det, "visible", False):
+            return
+        try:
+            main = self.dialog.PosSize
+            size = det.dialog.PosSize
+            ax, ay, aw, ah = self._work_area()
+            x = min(max(main.X, ax), max(ax, ax + aw - size.Width))
+            y = main.Y + main.Height + 6
+            if y + size.Height > ay + ah:
+                y = main.Y - size.Height - 6
+            y = min(max(y, ay), max(ay, ay + ah - size.Height))
+            det.dialog.setPosSize(int(x), int(y), 0, 0, 3)
         except Exception:
             pass
 
@@ -2263,9 +2442,213 @@ class _Dialog:
                 pass
         self._highlight = []
 
+    # 40/42 own traces: native Detective dispatch/auditing
+    # from the dialog stayed inert in the field (menu works),
+    # so Inspector draws its own arrows/circles as named
+    # DrawPage shapes and removes exactly those by name.
+    _TRACE_PREFIX = "CalcInspectorTrace"
+
+    def _trace_shapes(self, sheet):
+        page = sheet.DrawPage
+        out = []
+        for i in range(page.Count):
+            try:
+                shape = page.getByIndex(i)
+                if str(shape.Name).startswith(self._TRACE_PREFIX):
+                    out.append(shape)
+            except Exception:
+                pass
+        return out
+
+    def _clear_own_traces(self):
+        for sheet in self.doc.Sheets:
+            try:
+                page = sheet.DrawPage
+                for shape in self._trace_shapes(sheet):
+                    page.remove(shape)
+            except Exception:
+                pass
+
+    def _cell_center(self, sheet, r, c):
+        cell = sheet.getCellByPosition(c, r)
+        pos, size = cell.Position, cell.Size
+        return (pos.X + size.Width // 2,
+                pos.Y + size.Height // 2, pos, size)
+
+    def _add_shape(self, sheet, service, name, anchor=None):
+        shape = self.doc.createInstance(service)
+        sheet.DrawPage.add(shape)
+        shape.Name = name
+        if anchor is not None:
+            try:
+                shape.Anchor = anchor
+            except Exception:
+                pass
+        return shape
+
+    def _draw_arrow(self, sheet, src, dst, color, idx):
+        # PolyLineShape fallback (field: ConnectorShape
+        # without Start/EndShape rendered nothing).
+        # Cell Position/Size are 1/100 mm, same unit as
+        # shape Position/Size and Polygon points.
+        x1, y1, _p, _s = self._cell_center(sheet, src[1], src[2])
+        x2, y2, _p, _s = self._cell_center(sheet, dst[1], dst[2])
+        anchor = sheet.getCellByPosition(src[2], src[1])
+        shape = self._add_shape(
+            sheet, "com.sun.star.drawing.PolyLineShape",
+            f"{self._TRACE_PREFIX}Arrow{idx}", anchor)
+        pts = []
+        for x, y in ((x1, y1), (x2, y2)):
+            pt = uno.createUnoStruct("com.sun.star.awt.Point")
+            pt.X, pt.Y = int(x), int(y)
+            pts.append(pt)
+        shape.Polygon = tuple(pts)
+        shape.LineColor = color
+        shape.LineWidth = 80
+        try:
+            shape.LineEndName = "Arrow"
+            shape.LineEndWidth = 400
+            shape.LineEndCenter = True
+        except Exception:
+            pass
+        return shape
+
+    def _draw_dot(self, sheet, node, color, idx):
+        x, y, _p, _s = self._cell_center(sheet, node[1], node[2])
+        shape = self._add_shape(
+            sheet, "com.sun.star.drawing.EllipseShape",
+            f"{self._TRACE_PREFIX}Dot{idx}",
+            sheet.getCellByPosition(node[2], node[1]))
+        pos = uno.createUnoStruct("com.sun.star.awt.Point")
+        pos.X, pos.Y = int(x - 110), int(y - 110)
+        size = uno.createUnoStruct("com.sun.star.awt.Size")
+        size.Width = size.Height = 220
+        shape.Position, shape.Size = pos, size
+        shape.FillColor = color
+        shape.LineColor = color
+        return shape
+
+    def _draw_circle(self, sheet, node, idx):
+        _x, _y, pos0, size0 = self._cell_center(
+            sheet, node[1], node[2])
+        shape = self._add_shape(
+            sheet, "com.sun.star.drawing.EllipseShape",
+            f"{self._TRACE_PREFIX}Circle{idx}",
+            sheet.getCellByPosition(node[2], node[1]))
+        pos = uno.createUnoStruct("com.sun.star.awt.Point")
+        pos.X, pos.Y = int(pos0.X - 120), int(pos0.Y - 120)
+        size = uno.createUnoStruct("com.sun.star.awt.Size")
+        size.Width = int(size0.Width + 240)
+        size.Height = int(size0.Height + 240)
+        shape.Position, shape.Size = pos, size
+        shape.FillStyle = uno.Enum(
+            "com.sun.star.drawing.FillStyle", "NONE")
+        shape.LineColor = 0xC00000
+        shape.LineWidth = 70
+        return shape
+
+    def _detective(self, kind):
+        """40/42: own arrows/circles on the DrawPage.
+
+        Field 1 Jan 2027: native Tools > Detective draws,
+        Inspector buttons did not -- dispatch from dialog,
+        XSheetAuditing and menu-route dispatch all inert.
+        So: compute edges in the pure core from the cached
+        extraction, draw named shapes (red error chain,
+        blue precedents, dependents, red invalid circles),
+        Rimuovi tracce removes exactly our shapes by name.
+        Shapes would mark the document modified: restore
+        the flag when it was clean (read-only philosophy);
+        shapes left in a saved file are removable by name
+        on the next Rimuovi tracce, even in a new session.
+        """
+        controller = self.doc.CurrentController
+        # Snapshot taken when the contextual window opened:
+        # never the stale selection / grid row (28 -> 29 bug).
+        line = getattr(self, "_det_line", None)
+        node = (line or {}).get("node")
+        if kind != "clear" and not node:
+            _message(self.ctx, tr(self.lang, "app_name"),
+                     tr(self.lang, "det_select"))
+            return
+        was_modified = False
+        try:
+            was_modified = bool(self.doc.isModified())
+        except Exception:
+            pass
+        try:
+            self._clear_own_traces()
+            if kind == "clear":
+                return
+            cache = getattr(self, "_extract_cache", None)
+            if not cache:
+                _message(self.ctx, tr(self.lang, "app_name"),
+                         tr(self.lang, "det_select"))
+                return
+            cells, named, hidden, extra = cache
+            sheet_name, r, c = node
+            sheet = self.doc.Sheets.getByName(sheet_name)
+            if kind == "invalid":
+                bad = [p[4] for p in inspector_core.analyse(
+                    cells, named, hidden, extra,
+                    lang=self.lang)
+                    if p[2] == tr(self.lang, "kind_invalid_data")
+                    and p[4]]
+                sheets = {}
+                for i, n in enumerate(bad):
+                    sh = sheets.setdefault(
+                        n[0], self.doc.Sheets.getByName(n[0]))
+                    self._draw_circle(sh, n, i)
+                # Stay on the clicked cell's sheet: circling
+                # invalid cells elsewhere must not switch
+                # sheet (28 -> 29 field bug).
+                controller.setActiveSheet(sheet)
+                controller.select(sheet.getCellRangeByPosition(
+                    c, r, c, r))
+                self._last_cell = node
+                return
+            controller.setActiveSheet(sheet)
+            controller.select(
+                sheet.getCellRangeByPosition(c, r, c, r))
+            self._last_cell = node
+            edges = inspector_core.trace_edges(
+                cells, named, node, kind)
+            color = 0xC00000 if kind == "error" else 0x2040C0
+            idx = 0
+            for src, dst in edges:
+                # Draw on the sheet both ends live on; a
+                # cross-sheet end gets a dot on this sheet
+                # at the local end, arrow omitted.
+                if src[0] == sheet_name and dst[0] == sheet_name:
+                    self._draw_arrow(sheet, src, dst, color, idx)
+                    idx += 1
+                    self._draw_dot(sheet, src, color, idx)
+                    idx += 1
+                elif src[0] == sheet_name:
+                    self._draw_dot(sheet, src, color, idx)
+                    idx += 1
+                elif dst[0] == sheet_name:
+                    self._draw_dot(sheet, dst, color, idx)
+                    idx += 1
+            if not edges:
+                self._draw_dot(sheet, node, color, 0)
+            # Re-assert clicked sheet/cell after drawing:
+            # shape anchoring must not move the user.
+            controller.setActiveSheet(sheet)
+            controller.select(
+                sheet.getCellRangeByPosition(c, r, c, r))
+        finally:
+            if not was_modified:
+                try:
+                    if self.doc.isModified():
+                        self.doc.clearModifiedFlag()
+                except Exception:
+                    pass
+
     def on_action(self, command):
         try:
             if command == "refresh":
+                self._hide_detective()
                 self._clear_selection()
                 self.refresh(force=True)
             elif command in ("move:left", "move:right"):
@@ -2285,6 +2668,7 @@ class _Dialog:
                         pass
                 if 0 <= pos < len(self.lines):
                     line = self.lines[pos]
+                    self._selected_line = line
                     node = line.get("node")
                     cells_l = line.get("cells") or []
                     ranges_l = line.get("ranges") or []
@@ -2298,6 +2682,7 @@ class _Dialog:
                     else:
                         sheet_name = None
                     if sheet_name is None:
+                        self._hide_detective()
                         if line.get("action"):
                             _open_management(
                                 self.ctx, self.doc,
@@ -2315,6 +2700,7 @@ class _Dialog:
                             if not _confirm_hidden_sheet(
                                     self.ctx, self.lang, cell_ref,
                                     sheet_name):
+                                self._hide_detective()
                                 return
                             sheet.IsVisible = True
                         controller = self.doc.CurrentController
@@ -2360,7 +2746,15 @@ class _Dialog:
                             controller.Frame.ContainerWindow.setFocus()
                         except Exception:
                             pass
+                        # contextual Detective window only for
+                        # error / invalid-data rows
+                        self._show_detective(line)
+            elif command == "detective:close":
+                self._hide_detective()
+            elif command.startswith("detective:"):
+                self._detective(command.split(":", 1)[1])
             elif command == "sheets":
+                self._hide_detective()
                 scope = _choose_analysis_scope(
                     self.ctx, self.lang, self.doc,
                     getattr(self, "scope_sheet", None))
@@ -2368,8 +2762,10 @@ class _Dialog:
                     self.scope_sheet = scope
                     self.refresh(force=True)
             elif command == "export":
+                self._hide_detective()
                 self.export_ods()
             elif command == "category":
+                self._hide_detective()
                 chosen = _choose_categories(self)
                 if chosen is not None:
                     self.category_set = chosen
@@ -2381,6 +2777,7 @@ class _Dialog:
                         "btnCategoria").Model.Label = label
                     self.refresh()
             elif command.startswith("tab:"):
+                self._hide_detective()
                 self._clear_selection()
                 self.tab = command.split(":", 1)[1]
                 self._update_vista()
@@ -2809,6 +3206,15 @@ def _confirm_hidden_sheet(ctx, lang, cell_ref, sheet_name):
     dialog.dispose()
     return result == 1
 
+
+def _enum_name(value):
+    """pyuno enum -> name. str(uno.Enum) is a repr like
+    "<uno.Enum ...>", NOT the value name: field 1 Jan 2027
+    sheet 29 gave zero invalid-data findings because Type /
+    Operator were read with str() and never matched WHOLE /
+    BETWEEN. The name lives in .value."""
+    value = getattr(value, "value", value)
+    return str(value or "").rsplit(".", 1)[-1].strip().upper()
 
 def _message(ctx, title, text):
     try:

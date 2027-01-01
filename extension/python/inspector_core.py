@@ -536,6 +536,85 @@ def _downstream(cells, named, starts):
     return seen
 
 
+
+def _direct_precedents(cells, named, node, cap=200):
+    cell = cells.get(node) or {}
+    if not cell.get("formula"):
+        return []
+    singles, ranges, _covered = parse_refs(
+        cell["formula"], node[0], cells, named)
+    out, seen = [], set()
+    for t in singles:
+        if t != node and t not in seen:
+            seen.add(t); out.append(t)
+    for (sh, r1, c1, r2, c2) in ranges:
+        ra = 0 if r1 is None else min(r1, r2)
+        rb = 1048575 if r1 is None else max(r1, r2)
+        ca, cb = min(c1, c2), max(c1, c2)
+        inside = [n for n in cells
+                  if n[0] == sh and ra <= n[1] <= rb
+                  and ca <= n[2] <= cb]
+        # Existing cells in the range, capped; empty range:
+        # its corners still show where the formula reads.
+        for t in sorted(inside)[:cap] or \
+                [(sh, ra, ca), (sh, min(rb, ra + 999), cb)]:
+            if t != node and t not in seen and len(out) < cap:
+                seen.add(t); out.append(t)
+    return out[:cap]
+
+
+def _direct_dependents(cells, named, node, cap=200):
+    _deps, rev, buckets, _re = _graph(cells, named)
+    found = set(rev.get(node, ()))
+    exhausted = set()
+    bucket = buckets.get((node[0], node[2]))
+    if bucket:
+        bucket.query(node[1], node[2], exhausted, found)
+    wide = buckets.get((node[0], None))
+    if wide:
+        wide.query(node[1], node[2], exhausted, found)
+    return sorted(found - {node})[:cap]
+
+
+def trace_edges(cells, named, node, kind, cap=500):
+    """40: edges (from_node, to_node) to draw as own arrows.
+
+    precedents: direct precedents -> node.
+    dependents: node -> direct dependents.
+    error: upstream error chain to the root cause(s), plus
+    the roots' own precedents (native red/blue dots: sheet
+    28 B2 -> B3 -> B4 -> B5). Cycle-safe, capped.
+    """
+    if node not in cells:
+        return []
+    if kind == "precedents":
+        return [(t, node) for t in
+                _direct_precedents(cells, named, node)]
+    if kind == "dependents":
+        return [(node, t) for t in
+                _direct_dependents(cells, named, node)]
+    if kind != "error":
+        return []
+    edges, seen_e, seen_n = [], set(), {node}
+    frontier = [node]
+    while frontier and len(edges) < cap:
+        nxt = []
+        for n in frontier:
+            prec = _direct_precedents(cells, named, n)
+            err_prec = [t for t in prec
+                        if (cells.get(t) or {}).get("error")]
+            # Root of the chain: also show what feeds it.
+            show = err_prec or prec
+            for t in show:
+                if (t, n) not in seen_e:
+                    seen_e.add((t, n)); edges.append((t, n))
+            for t in err_prec:
+                if t not in seen_n:
+                    seen_n.add(t); nxt.append(t)
+        frontier = nxt
+    return edges[:cap]
+
+
 class _Downstream:
     """Downstream counts and first cells, for many queries.
 
@@ -1064,6 +1143,69 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
     def _prog(frac):
         if progress is not None:
             progress(max(0.0, min(1.0, frac)))
+    # 42: value breaking its own validation rule (sheet 29:
+    # B3=5 with whole-number 1..3 gave no finding at all).
+    # Only rules we can evaluate exactly: numeric constants,
+    # whole/decimal/date/time/text-length. List/range/custom
+    # rules are left to the native Mark Invalid Data circles.
+    def _num(txt):
+        try:
+            return float(str(txt).strip().replace(",", ".")
+                         .lstrip("="))
+        except Exception:
+            return None
+    for entry_v in extra.get("validations") or []:
+        if len(entry_v) < 5:
+            continue
+        sheet_v, where_v = entry_v[0], entry_v[1]
+        ranges_v = entry_v[3] or []
+        vtype, vop, vf1, vf2 = entry_v[4]
+        if vtype not in ("WHOLE", "DECIMAL", "DATE", "TIME",
+                         "TEXTLEN", "TEXT_LENGTH", "TEXT_LEN") or not ranges_v:
+            continue
+        r_v, c_v = ranges_v[0][0], ranges_v[0][1]
+        cell_v = cells.get((sheet_v, r_v, c_v))
+        if not cell_v or cell_v.get("error"):
+            continue
+        if vtype in ("TEXTLEN", "TEXT_LENGTH", "TEXT_LEN"):
+            value_v = len(cell_v.get("text") or "")
+            shown_v = str(value_v)
+        elif cell_v.get("type") == "TEXT" and not cell_v.get("formula"):
+            continue
+        else:
+            value_v = cell_v.get("value") or 0
+            shown_v = f"{value_v:g}"
+        lo_v, hi_v = _num(vf1), _num(vf2)
+        if lo_v is None:
+            continue
+        bad_v = False
+        if vtype == "WHOLE" and abs(value_v - round(value_v)) > 1e-9:
+            bad_v = True
+        if vop == "EQUAL":
+            bad_v = bad_v or value_v != lo_v
+        elif vop == "NOT_EQUAL":
+            bad_v = bad_v or value_v == lo_v
+        elif vop == "GREATER":
+            bad_v = bad_v or not value_v > lo_v
+        elif vop == "GREATER_EQUAL":
+            bad_v = bad_v or not value_v >= lo_v
+        elif vop == "LESS":
+            bad_v = bad_v or not value_v < lo_v
+        elif vop == "LESS_EQUAL":
+            bad_v = bad_v or not value_v <= lo_v
+        elif vop in ("BETWEEN", "NOT_BETWEEN") and hi_v is not None:
+            inside = lo_v <= value_v <= hi_v
+            bad_v = bad_v or (not inside if vop == "BETWEEN"
+                              else inside)
+        if bad_v:
+            rule_v = f"{vf1}..{vf2}" if hi_v is not None and \
+                vop in ("BETWEEN", "NOT_BETWEEN") else str(vf1)
+            problems.append(
+                ("SOSPETTO", f"{sheet_v}!{where_v}",
+                 tr(lang, "kind_invalid_data"),
+                 tr(lang, "detail_invalid_data",
+                    value=shown_v, rule=rule_v),
+                 (sheet_v, r_v, c_v)))
     for _i, node in enumerate(sorted(cells)):
         if _i % 2000 == 0:
             _prog(0.68 * _i / _total)
@@ -2192,7 +2334,7 @@ _KIND_CATEGORY = {
     "kind_hidden_sheet_dep": "structure",
     "kind_invisible_cell": "structure",
     "kind_merged_range": "structure", "kind_merged_in_data": "structure",
-    "kind_format_hides": "structure", "kind_sci_fraction_amount": "data",
+    "kind_format_hides": "structure", "kind_sci_fraction_amount": "data", "kind_invalid_data": "data",
     "kind_unlocked_cells": "structure",
     "kind_unlocked_formulas": "structure",
     "kind_very_hidden": "structure",
@@ -2344,6 +2486,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
         _ext = any(tr(lang, "kind_external_link") in reasons.get(n, [])
                    for n in comp)
         lines.append({"cat": "ERRORE", "node": comp[0], "section": "",
+                      "kind": tr(lang, "kind_error_value"),
                       "where": " <-> ".join(where_of(n) for n in comp),
                       "category": "links" if _ext else "formulas",
                       "action": "links" if _ext else None,
@@ -2351,6 +2494,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
         for steps, n in _children.get(i, []):
             _ext_n = tr(lang, "kind_external_link") in reasons.get(n, [])
             lines.append({"cat": "ERRORE", "node": n, "section": "",
+                          "kind": tr(lang, "kind_error_value"),
                           "where": f"→ {where_of(n)}",
                           "category": "links" if _ext_n else "formulas",
                           "action": "links" if _ext_n else None,
@@ -2372,6 +2516,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
         sev, where, kind, detail, node = prob[:5]
         if node is None and sev in ("ERRORE", "COLLEGAMENTO"):
             lines.append({"cat": "ERRORE", "node": None, "section": "",
+                          "kind": kind,
                           "where": where,
                           "cells": prob[5] if len(prob) > 5 else None,
                           "ranges": prob[6] if len(prob) > 6 else None,
@@ -2414,6 +2559,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
                 suffix = tr(lang, "downstream_suffix", n=n_down,
                             shown=shown, more=more)
         lines.append({"cat": "SOSPETTO" if sev == "COLLEGAMENTO" else sev, "node": node, "section": "",
+                      "kind": kind,
                       "where": where,
                       "cells": prob_cells,
                       "ranges": prob_ranges,
