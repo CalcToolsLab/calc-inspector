@@ -379,6 +379,132 @@ def decimals_shown(fmt):
     return None
 
 
+def year_digits(fmt):
+    """45 sub 2: 2 or 4 for the year code of a date format."""
+    if not fmt or not is_date_format(fmt):
+        return None
+    body = _fmt_body(fmt).upper()
+    m = re.search(r"(?<![A-Z])(Y{2,4}|A{2}|A{4})(?![A-Z])", body)
+    if not m:
+        return None
+    return 2 if len(m.group(1)) == 2 else 4
+
+
+def time_style(fmt):
+    """45 sub 3: 'ampm'|'24h'|'duration'|None for a time format.
+
+    [H]:MM is elapsed duration, H:MM AM/PM is 12-hour clock,
+    HH:MM is 24-hour clock.  A bare H without AM/PM still
+    shows 13:30 in Calc, so there is no ambiguous 12-hour
+    format to flag; mixing the three styles is the signal."""
+    if not fmt or fmt.strip().lower() in ("general", "standard", "@"):
+        return None
+    if re.search(r"\[\s*[Hh]+\s*\]", fmt):
+        return "duration"
+    body = _fmt_body(fmt)
+    if re.search(r"AM/PM|A/P", body, re.IGNORECASE):
+        return "ampm"
+    if re.search(r"(?<![A-Za-z])[Hh]{1,2}\s*:", body) or \
+            re.search(r":\s*[Mm]{2}\s*:\s*[Ss]{2}", body):
+        return "24h"
+    return None
+
+
+def is_time_only_format(fmt):
+    """True for a clock/duration format with no date part.
+
+    LibreOffice CellFlags.DATETIME covers both dates and times,
+    so extraction used to mark every HH:MM cell is_date and the
+    anomalous-date check reported 09:30 as a date outside
+    1990-2100 (field sheet 41, 2 Jan 2027).  A combined
+    date-time format is not time-only: its date part can still
+    be anomalous.
+    """
+    if not fmt or is_date_format(fmt):
+        return False
+    if time_style(fmt):
+        return True
+    body = _fmt_body(fmt)
+    return bool(
+        re.search(r"\[\s*[HhMmSs]+\s*\]", fmt) or
+        re.search(r"(?<![A-Za-z])[Mm]{1,2}\s*:\s*[Ss]{2}", body) or
+        re.search(r":\s*[Ss]{2}(?:\.0+)?", body))
+
+
+def _first_numeric_section(fmt):
+    for sec in _format_sections(fmt or ""):
+        body = _fmt_body(sec)
+        if re.search(r"[0#?]", body):
+            return sec, body
+    return "", ""
+
+
+def has_grouping(fmt):
+    """45 sub 4: thousands grouping in the first numeric section
+    (#.##0,00 / #,##0.00), not a decimal separator (0,00)."""
+    if not fmt or is_date_format(fmt) or is_percent_format(fmt) or \
+            scientific_or_fraction_format(fmt):
+        return False
+    _sec, body = _first_numeric_section(fmt)
+    return bool(re.search(r"[0#?][.,][0#?]{3}(?![0#?])", body))
+
+
+def negative_style(fmt):
+    """45 sub 5: 'paren'|'red'|'minus'|'unsigned' for negatives.
+
+    Second section decides when present; a single section is
+    the implicit minus (red only when [RED] colours it)."""
+    if not fmt or fmt.strip().lower() in ("general", "standard", "@"):
+        return "minus"
+    secs = _format_sections(fmt)
+    sec = secs[1] if len(secs) >= 2 else secs[0]
+    body = _fmt_body(sec)
+    if not re.search(r"[0#?]", body):
+        return None  # hides negatives: 44 sub 1 territory
+    if "(" in body and ")" in body:
+        return "paren"
+    if re.search(r"\[\s*(RED|ROSSO|ROUGE|ROJO|ROT)\s*\]", sec,
+                 re.IGNORECASE):
+        return "red"
+    if "-" in body or len(secs) == 1:
+        return "minus"
+    return "unsigned"
+
+
+def fixed_decimals(fmt):
+    """45 sub 6: decimals always shown (trailing zeros forced).
+    0,00 -> 2, 0,## -> 0, General/date/scientific -> None."""
+    if not fmt or fmt.strip().lower() in ("general", "standard", "@"):
+        return None
+    if scientific_or_fraction_format(fmt) or is_date_format(fmt) or \
+            is_percent_format(fmt):
+        return None
+    _sec, body = _first_numeric_section(fmt)
+    if not body:
+        return None
+    seps = [(m.start(), m.group(1)) for m in
+            re.finditer(r"[.,]([0#?]+)(?![0#?.,])", body)]
+    if seps:
+        pos, dec = seps[-1]
+        if len(seps) == 1 and len(dec) == 3 and \
+                not re.search(r"[0?]", body[:pos]):
+            return 0  # grouping only, integer format
+        # 0,00 -> 2, 0,0# -> 1, 0,#0 -> 2, 0,## -> 0
+        if dec.endswith("0"):
+            return len(dec)
+        return len(dec) - len(dec.lstrip("0"))
+    return 0 if "0" in body else None
+
+
+def zero_pad_width(fmt):
+    """45 sub 1: width of a zero-padded integer format (00000)."""
+    if not fmt or is_date_format(fmt) or is_percent_format(fmt):
+        return 0
+    _sec, body = _first_numeric_section(fmt)
+    m = re.search(r"(?<![0#?.,])(0{3,})(?![0#?])", body)
+    return len(m.group(1)) if m else 0
+
+
 @functools.lru_cache(maxsize=100000)
 def _strip_strings(formula):
     return re.sub(r'"[^"]*"', '""', formula)
@@ -1238,10 +1364,17 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
     for (_s5, _r5, _c5), _cell5 in cells.items():
         if not _cell5.get("error") and _cell5.get("type") != "TEXT":
             _num_col[(_s5, _c5)] += 1
+    # 45 sub 1: a leading-zero code kept as text (00123) is
+    # intentional: converting it to a number would lose the
+    # zero, so it is never number-as-text / sub 5.
+    def _is_code_text(cell_c):
+        return cell_c.get("type") == "TEXT" and \
+            not cell_c.get("formula") and \
+            bool(re.fullmatch(r"0\d+", (cell_c.get("text") or "").strip()))
     _sub5_nodes = set()
     for _n5, _cell5 in cells.items():
         if _cell5.get("formula") or _cell5.get("type") != "TEXT" or \
-                _cell5.get("error"):
+                _cell5.get("error") or _is_code_text(_cell5):
             continue
         if not NUMBER_RE.match((_cell5.get("text") or "").strip()):
             continue
@@ -1344,7 +1477,8 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                              tr(lang, "kind_external_link"),
                              disp, node))
         if not formula and cell["type"] == "TEXT" and \
-                node not in _sub5_nodes and NUMBER_RE.match(text.strip()):
+                node not in _sub5_nodes and not _is_code_text(cell) and \
+                NUMBER_RE.match(text.strip()):
             problems.append(("SOSPETTO", where,
                              tr(lang, "kind_number_as_text"),
                              repr(text.strip()), node))
@@ -1694,6 +1828,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
         sheet, r, c = node
         cell = cells[node]
         if cell.get("is_date") and \
+                not is_time_only_format(_fmt_of.get(node, "")) and \
                 not (32874 <= cell["value"] <= 73415):  # 1990..2100
             problems.append(("SOSPETTO", where_of(node),
                              tr(lang, "kind_anomalous_date"),
@@ -1944,6 +2079,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                              tr(lang, "detail_merged_in_data",
                                 text=(cell_m.get("text") or "")[:40]),
                              (sheet_m, r_m, c_m)))
+    _pre_format_nodes = {p[4] for p in problems if len(p) > 4}
     # ---------- 44 sub 1/2/3/4/5/10/11: number formats ----------
     # extra["formats"]: [(node, format_string)] numeric content
     # cells, plus numeric-looking text cells (sub 5).  Every
@@ -2184,16 +2320,19 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                             text=(cells[node_5].get("text") or "").strip()),
                          node_5))
 
-    # ---------- 44 sub 12/8/9/7: weak signals, Info only ----------
-    # Column-context like sub 2/3/4/10: dominant pattern (>=4
-    # data cells, >=60%) and a small minority breaking it.
-    # Uniform columns are never flagged; headers (row 1) and
-    # error/empty cells do not vote.  extra["cell_styles"]:
-    # [(node, style_name)]; extra["cell_visual"]: [(node,
-    # (background, border_signature))]; extra["col_widths"]:
-    # {(sheet, col): width_1_100mm}.
-    def _weak_minority(entries):
-        """entries [(node, key)] -> (dominant_key, [minority nodes])"""
+    # ---------- 45 sub 1-6: display format consistency ----------
+    # Same guardrails as 44: dominant column pattern (>=4 data
+    # cells, >=60%), small minority (<= dominant/3), uniform or
+    # balanced columns never flagged, headers/text do not vote
+    # (sub 1 text codes excepted), visible effect required.
+    # One formatting finding per cell: cells already flagged by
+    # 44 (hides/percent/currency/serial/rounding/...) are
+    # skipped here, and the weak signals below skip these.
+    _fmt_flagged = {p[4] for p in problems if len(p) > 4} - \
+        _pre_format_nodes
+
+    def _col_minority(entries):
+        """entries [(node, key)] -> [(dominant_key, minority)]"""
         by_col = {}
         for node_w, key_w in entries:
             cell_w = cells.get(node_w)
@@ -2215,11 +2354,165 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                 out.append((dom, minority))
         return out
 
+    def _flag45(sev, node, kind_key, detail_key, **kw):
+        if node in _fmt_flagged:
+            return False
+        _fmt_flagged.add(node)
+        problems.append((sev, where_of(node), tr(lang, kind_key),
+                         tr(lang, detail_key, **kw), node))
+        return True
+
+    def _numeric_entries(pred):
+        out = []
+        for node_e, fmt_e in _formats:
+            cell_e = cells.get(node_e)
+            if cell_e is None or cell_e.get("error") or \
+                    cell_e.get("type") in ("TEXT", "EMPTY"):
+                continue
+            value_e = cell_e.get("value")
+            if not isinstance(value_e, (int, float)) or \
+                    isinstance(value_e, bool):
+                continue
+            key_e = pred(fmt_e, value_e)
+            if key_e is not None:
+                out.append((node_e, key_e))
+        return out
+
+    # sub 1: leading zeros lost.  Only with probative context:
+    # a column of text codes (00123) or zero-padded format
+    # (00000), and a plain numeric cell too short for the code
+    # width.  Without context 100 is a legitimate number.
+    _code_cols = {}
+    for node_e, cell_e in cells.items():
+        if node_e[1] == 0 or not _is_code_text(cell_e):
+            continue
+        _code_cols.setdefault((node_e[0], node_e[2]),
+                              []).append(len(cell_e["text"].strip()))
+    for node_e, fmt_e in _formats:
+        cell_e = cells.get(node_e)
+        if cell_e is None or cell_e.get("error") or node_e[1] == 0 or \
+                cell_e.get("type") not in ("VALUE", "FORMULA"):
+            continue
+        value_e = cell_e.get("value")
+        if not isinstance(value_e, (int, float)) or \
+                isinstance(value_e, bool) or value_e < 0 or \
+                not float(value_e).is_integer():
+            continue
+        if zero_pad_width(fmt_e) or is_date_format(fmt_e) or \
+                is_percent_format(fmt_e) or currency_of_format(fmt_e) or \
+                scientific_or_fraction_format(fmt_e) or \
+                is_text_format(fmt_e):
+            continue
+        digits_e = len(str(int(value_e)))
+        widths = _code_cols.get((node_e[0], node_e[2]), [])
+        width_e = None
+        if len(widths) >= 4:
+            width_e, n_w = Counter(widths).most_common(1)[0]
+            if n_w < 4 or n_w < 0.6 * len(widths):
+                width_e = None
+        if width_e is None:
+            padded = [zero_pad_width(f) for n, f in
+                      _fmt_by_col.get((node_e[0], node_e[2]), [])
+                      if zero_pad_width(f)]
+            if len(padded) >= 4:
+                width_e, n_w = Counter(padded).most_common(1)[0]
+                if n_w < 4:
+                    width_e = None
+        if width_e and digits_e < width_e:
+            _flag45("SOSPETTO", node_e, "kind_leading_zeros",
+                    "detail_leading_zeros",
+                    value=f"{value_e:g}",
+                    code=str(int(value_e)).zfill(width_e),
+                    width=width_e)
+    # sub 2: two-digit year minority in a four-digit column
+    for _dom, _minority in _col_minority(
+            _numeric_entries(lambda f, v: year_digits(f))):
+        if _dom != 4:
+            continue
+        for node_e, _k in _minority:
+            if _k == 2:
+                _flag45("INFO", node_e, "kind_year_two_digits",
+                        "detail_year_two_digits",
+                        text=(cells[node_e].get("text") or "")[:40])
+    # sub 3: clock/duration style minority (AM/PM vs 24h Info,
+    # duration mixed with clock time Sospetto)
+    for _dom, _minority in _col_minority(
+            _numeric_entries(lambda f, v: time_style(f))):
+        for node_e, style_e in _minority:
+            sev_e = "SOSPETTO" if "duration" in (_dom, style_e) \
+                else "INFO"
+            _flag45(sev_e, node_e, "kind_time_style",
+                    "detail_time_style",
+                    style=tr(lang, "time_" + style_e),
+                    dom=tr(lang, "time_" + _dom))
+    # sub 4: no thousands separator where the column groups,
+    # only when the value is big enough to show it
+    for _dom, _minority in _col_minority(_numeric_entries(
+            lambda f, v: has_grouping(f)
+            if not is_date_format(f) and not is_percent_format(f)
+            and not scientific_or_fraction_format(f)
+            and not is_text_format(f) else None)):
+        if _dom is not True:
+            continue
+        for node_e, _k in _minority:
+            if _k is False and abs(cells[node_e]["value"]) >= 1000:
+                _flag45("INFO", node_e, "kind_grouping_missing",
+                        "detail_grouping_missing",
+                        value=f"{cells[node_e]['value']:g}")
+    # sub 5: negative style minority, only on a negative cell
+    # (visible effect) in a column with visible negatives
+    _neg_entries = _numeric_entries(
+        lambda f, v: negative_style(f)
+        if not is_date_format(f) and not is_percent_format(f)
+        and not scientific_or_fraction_format(f)
+        and not is_text_format(f) else None)
+    for _dom, _minority in _col_minority(_neg_entries):
+        dom_neg = sum(1 for n, k in _neg_entries
+                      if k == _dom and cells[n]["value"] < 0)
+        if dom_neg < 2:
+            continue
+        for node_e, style_e in _minority:
+            if cells[node_e]["value"] < 0:
+                _flag45("INFO", node_e, "kind_negative_style",
+                        "detail_negative_style",
+                        style=tr(lang, "neg_" + style_e),
+                        dom=tr(lang, "neg_" + _dom))
+    # sub 6: fixed decimals minority at exact values (hidden
+    # precision is 44 sub 2); a formula total below the block
+    # is a legitimate 0-decimal row, never flagged
+    _dec_entries = _numeric_entries(
+        lambda f, v: fixed_decimals(f)
+        if not is_text_format(f) else None)
+    for _dom, _minority in _col_minority(_dec_entries):
+        dom_rows = [n[1] for n, k in _dec_entries if k == _dom]
+        for node_e, dec_e in _minority:
+            value_e = cells[node_e]["value"]
+            if abs(value_e - round(value_e, dec_e)) > 1e-9:
+                continue  # hidden precision: sub 2 territory
+            if cells[node_e].get("formula") and dom_rows and \
+                    node_e[1] > max(dom_rows):
+                continue  # total row below the data block
+            _flag45("INFO", node_e, "kind_decimals_inconsistent",
+                    "detail_decimals_inconsistent",
+                    dec=dec_e, dom=_dom)
+
+    # ---------- 44 sub 12/8/9/7: weak signals, Info only ----------
+    # Column-context like sub 2/3/4/10: dominant pattern (>=4
+    # data cells, >=60%) and a small minority breaking it.
+    # Uniform columns are never flagged; headers (row 1) and
+    # error/empty cells do not vote.  extra["cell_styles"]:
+    # [(node, style_name)]; extra["cell_visual"]: [(node,
+    # (background, border_signature))]; extra["col_widths"]:
+    # {(sheet, col): width_1_100mm}.
+    _weak_minority = _col_minority
+
     _style_flagged = set()
     for _dom, _minority in _weak_minority(
             [(n, str(v or "")) for n, v in
              (extra.get("cell_styles") or [])]):
         for node_w, style_w in _minority:
+            if node_w in _fmt_flagged:
+                continue  # one formatting finding per cell
             _style_flagged.add(node_w)
             problems.append(
                 ("INFO", where_of(node_w),
@@ -2231,7 +2524,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
             [(n, tuple(v) if isinstance(v, (list, tuple)) else v)
              for n, v in (extra.get("cell_visual") or [])]):
         for node_w, _vis in _minority:
-            if node_w in _style_flagged:
+            if node_w in _style_flagged or node_w in _fmt_flagged:
                 continue  # same cell, one weak signal is enough
             problems.append(
                 ("INFO", where_of(node_w),
@@ -2255,6 +2548,8 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                            and not currency_of_format(f)]
     for _dom, _minority in _weak_minority(_locale_entries):
         for node_w, loc_w in _minority:
+            if node_w in _fmt_flagged:
+                continue
             problems.append(
                 ("INFO", where_of(node_w),
                  tr(lang, "kind_format_locale"),
@@ -2756,6 +3051,10 @@ _KIND_CATEGORY = {
     "kind_border_bg_inconsistent": "structure",
     "kind_format_locale": "structure",
     "kind_column_narrow": "structure",
+    "kind_leading_zeros": "data", "kind_year_two_digits": "data",
+    "kind_time_style": "data", "kind_grouping_missing": "data",
+    "kind_negative_style": "data",
+    "kind_decimals_inconsistent": "data",
     "kind_unlocked_cells": "structure",
     "kind_unlocked_formulas": "structure",
     "kind_very_hidden": "structure",

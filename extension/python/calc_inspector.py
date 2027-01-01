@@ -691,11 +691,17 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                         # Type decides (DATE bit); the string
                         # parse ignores [RED] & co. — searching
                         # [YMD] raw flagged red negative amounts
-                        # as anomalous dates (point 36)
+                        # as anomalous dates (point 36).
+                        # CellFlags.DATETIME (date_pos) also
+                        # covers pure times, so a known format
+                        # must replace, not OR with, that flag:
+                        # otherwise every HH:MM cell stayed
+                        # is_date and was reported as an
+                        # anomalous date (sheet 41).
                         date_formats[num_fmt] = \
                             inspector_core.is_date_format(
                                 _nf.FormatString, _nf_type)
-                    is_date = is_date or date_formats[num_fmt]
+                    is_date = date_formats[num_fmt]
                 except Exception:
                     pass
             try:
@@ -1141,6 +1147,27 @@ class _WindowListener(unohelper.Base, XWindowListener):
 
     def windowHidden(self, event):
         pass
+
+    def disposing(self, event):
+        pass
+
+
+class _RepaintCallback(unohelper.Base, XCallback):
+    """Second full invalidation after a resize settles.
+
+    windowResized fires while the peer is still being resized:
+    invalidating only then can leave the grid's old scrollbar /
+    row lines painted in the newly exposed area (field 2 Jan
+    2027). AsyncCallback runs on the main thread once the
+    current event batch drains, so the final size is painted.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def notify(self, data):
+        self.handler._repaint_pending = False
+        self.handler._invalidate_all()
 
     def disposing(self, event):
         pass
@@ -1701,23 +1728,71 @@ class _Dialog:
                 ctrl.setPosSize(x, btn_y, w, ctrl.PosSize.Height, 15)
                 x += w + gap
             self._place_detective()
-            # repaint whole window: resize artefacts otherwise stay
-            try:
-                rect = uno.createUnoStruct(
-                    "com.sun.star.awt.Rectangle")
-                rect.X, rect.Y = 0, 0
-                rect.Width, rect.Height = width, height
-                peer = self.dialog.getPeer()
-                if peer is not None:
-                    peer.invalidate(rect)
-                if getattr(self, "grid", None):
-                    gpeer = self.grid.getPeer()
-                    if gpeer is not None:
-                        gpeer.invalidate(rect)
-            except Exception:
-                pass
+            # Repaint everything: resize artefacts otherwise stay.
+            # XWindowPeer.invalidate takes InvalidateStyle flags,
+            # NOT a rectangle (that is invalidateRect): passing a
+            # Rectangle raised, was swallowed, and nothing was
+            # ever invalidated (field artefacts 2 Jan 2027).
+            self._invalidate_all()
+            self._schedule_repaint()
         except Exception:
             pass
+
+    def _invalidate_all(self):
+        """Invalidate dialog + every control peer, grid included.
+
+        CHILDREN=1 (InvalidateStyle): child windows too. No
+        NOERASE flag, so the background is erased and stale
+        scrollbar/row lines in newly exposed grid area go away.
+        Each peer is invalidated separately: one failure must
+        not skip the rest (the grid above all).
+        """
+        try:
+            peer = self.dialog.getPeer()
+            if peer is not None:
+                peer.invalidate(1)  # CHILDREN
+        except Exception:
+            pass
+        try:
+            controls = list(self.dialog.getControls())
+        except Exception:
+            controls = []
+        grid = getattr(self, "grid", None)
+        if grid is not None and all(c is not grid for c in controls):
+            controls.append(grid)
+        for ctrl in controls:
+            try:
+                peer = ctrl.getPeer()
+                if peer is not None:
+                    peer.invalidate(1)  # CHILDREN
+            except Exception:
+                pass
+        if grid is not None:
+            try:
+                gpeer = grid.getPeer()
+                if gpeer is not None:
+                    rect = uno.createUnoStruct(
+                        "com.sun.star.awt.Rectangle")
+                    rect.X, rect.Y = 0, 0
+                    rect.Width = grid.PosSize.Width
+                    rect.Height = grid.PosSize.Height
+                    gpeer.invalidateRect(rect, 1)  # CHILDREN
+            except Exception:
+                pass
+
+    def _schedule_repaint(self):
+        """Coalesced deferred invalidation (main thread)."""
+        if getattr(self, "_repaint_pending", False):
+            return
+        self._repaint_pending = True
+        try:
+            if not hasattr(self, "_repaint_cb"):
+                self._repaint_cb = _RepaintCallback(self)
+            svc = self.ctx.ServiceManager.createInstanceWithContext(
+                "com.sun.star.awt.AsyncCallback", self.ctx)
+            svc.addCallback(self._repaint_cb, None)
+        except Exception:
+            self._repaint_pending = False
 
     def _make_grid(self, ctx):
         """Grid TEST: visually replaces the list."""
