@@ -786,19 +786,34 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                 if reason:
                     extra["invisible"].append(
                         ((name, r, c), reason, (text or "")[:40], fmt))
-                # 44 sub 1/sub 11: number format of numeric content
-                # cells (formula results included), same fmt_cache
-                if number_formats is not None and num_fmt is not None \
-                        and not error and (r, c) not in text_pos:
+                # 44 sub 1/2/3/4/10/11: number format of numeric
+                # content cells (formula results included), same
+                # fmt_cache; sub 5 also needs the format of
+                # numeric-looking text cells (@ format)
+                if not error and ((r, c) not in text_pos or
+                        inspector_core.NUMBER_RE.match(
+                            (text or "").strip())):
                     try:
+                        if number_formats is None or num_fmt is None:
+                            raise ValueError("no number format")
                         if num_fmt not in fmt_cache:
                             fmt_cache[num_fmt] = number_formats.getByKey(
                                 num_fmt).FormatString or ""
-                        if fmt_cache[num_fmt]:
-                            extra["formats"].append(
-                                ((name, r, c), fmt_cache[num_fmt]))
+                        # Default-styled cells (no explicit style,
+                        # e.g. plain 0.15 in a percent column) can
+                        # report an empty FormatString: keep them
+                        # as plain "General", otherwise the very
+                        # minority cell sub 3/4/10 must flag is
+                        # missing from the column census (field
+                        # 1 Jan 2027, sheet 30 B7).
+                        extra["formats"].append(
+                            ((name, r, c),
+                             fmt_cache[num_fmt] or "General"))
                     except Exception:
-                        pass
+                        # Default format key lookup can fail:
+                        # plain cell, still census it as General
+                        extra["formats"].append(
+                            ((name, r, c), "General"))
         if min_r is not None:
             # hidden rows/columns: a single pass (previously two)
             try:

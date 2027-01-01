@@ -55,6 +55,12 @@ Errori raggruppati per causa radice — un clic e sei sulla cella:
   date anomale
 - Intervalli di formula con righe/colonne nascoste o celle unite
 - Riferimenti rotti in formattazione condizionale e validazione dati
+- Trappole di formato numerico in colonna: formato che nasconde il
+  valore, percentuali sospette (22 mostrato 2200%, o 0,22 senza %),
+  valuta mista o senza simbolo, arrotondamento visivo fuorviante,
+  numeri come testo fuori dalle somme, seriali data come numeri
+  (o importi come date), celle unite nei dati, formato
+  scientifico/frazione su importi
 - Formule molto lunghe, `SE` annidati in profondità, riferimenti
   misti incoerenti in un blocco copiato
 

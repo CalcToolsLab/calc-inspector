@@ -203,6 +203,14 @@ def is_date_format(fmt, fmt_type=None):
         return bool(fmt_type & 2)
     if not fmt:
         return False
+    # Default format name in LibreOffice (Italian locale too):
+    # "Standard" ends in D, which the date-code regex below
+    # matched, so every plain default cell (0.15 in a percent
+    # column, serial 45661 in a date column) was censused as a
+    # date and 44 sub 3/4 never flagged it (field 1 Jan 2027,
+    # sheets 30 B7 / 34 B6, diag fmt=5/9 plain=0).
+    if fmt.strip().lower() in ("general", "standard", "@"):
+        return False
     cleaned = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', " ", fmt)
     # date codes, English canonical (DD/MM/YYYY) and the
     # localised spellings some locales expose (GG/MM/AAAA);
@@ -288,6 +296,75 @@ def scientific_or_fraction_format(fmt):
     body=re.sub(r'"[^"]*"|\[[^\]]*\]|\\.'," ",fmt)
     if re.search(r"[0#?](?:\.[0#?]*)?[Ee][+-][0#?]",body): return "scientific"
     if re.search(r"[#?0]+\s*/\s*[#?0]+",body): return "fraction"
+    return None
+
+
+_CURRENCY_SYMBOLS = "€$£¥₹₽₩¢"
+_CURRENCY_CODES = ("EUR", "USD", "GBP", "CHF", "JPY", "CNY", "AUD",
+                   "CAD", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF",
+                   "RON", "BGN", "TRY", "BRL", "MXN", "ZAR", "INR",
+                   "KRW", "NZD", "SGD", "HKD")
+
+
+def _fmt_body(fmt):
+    """Format with quoted text, bracket sections, escapes removed."""
+    return re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', " ", fmt or "")
+
+
+def currency_of_format(fmt):
+    """44 sub 10: currency token of a format (€, $, EUR...) or None.
+
+    Symbols/codes live in quoted text or bracket sections
+    ([$€-x-euro], [$$-409], #.##0,00 "€"), so search the raw
+    string, but only next to a numeric placeholder section."""
+    if not fmt or not re.search(r"[0#?]", _fmt_body(fmt)):
+        return None
+    for ch in _CURRENCY_SYMBOLS:
+        if ch in fmt:
+            return ch
+    m = re.search(r"\b(" + "|".join(_CURRENCY_CODES) + r")\b",
+                  fmt.upper())
+    return m.group(1) if m else None
+
+
+def is_percent_format(fmt):
+    """44 sub 3: % outside quoted text / bracket sections."""
+    return bool(fmt) and "%" in _fmt_body(fmt)
+
+
+def is_text_format(fmt):
+    """44 sub 5: @ placeholder, no numeric placeholder."""
+    body = _fmt_body(fmt)
+    return "@" in body and not re.search(r"[0#?]", body)
+
+
+def decimals_shown(fmt):
+    """44 sub 2: decimals displayed by the first numeric section,
+    or None when the format shows no fixed decimals (General,
+    date, scientific...)."""
+    if not fmt or fmt.strip().lower() in ("general", "standard", "@"):
+        return None
+    if scientific_or_fraction_format(fmt) or is_date_format(fmt):
+        return None
+    for sec in _format_sections(fmt):
+        body = _fmt_body(sec)
+        # last separator wins: #.##0,00 / #,##0.00 have a grouping
+        # separator before the decimal one; a lone #,##0 / #.##0
+        # is grouping only (3 placeholders after, # before)
+        seps = [(m.start(), m.group(1)) for m in
+                re.finditer(r"[.,]([0#?]+)(?![0#?.,])", body)]
+        if seps:
+            pos, dec = seps[-1]
+            before = body[:pos]
+            if len(seps) == 1 and len(dec) == 3 and \
+                    not re.search(r"[0?]", before):
+                pass  # grouping only, integer format below
+            else:
+                return len(dec)
+        if re.search(r"[0#?]", body):
+            # integer format only if it forces digits (0, #,##0);
+            # a bare # shows whatever precision the value has
+            return 0 if "0" in body else None
     return None
 
 
@@ -1138,6 +1215,28 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
     for (sheet, r, c), cell in cells.items():
         sheets[sheet][(r, c)] = cell
     all_formulas = []
+    # 44 sub 5 pre-pass: numeric text that a sum silently skips.
+    # Specific finding (below, formats block) replaces the generic
+    # number-as-text one when the cell carries a text (@) format
+    # or sits in a mostly numeric column; a lone numeric label
+    # keeps only the generic finding.
+    _fmt_of = {}
+    for _n5, _f5 in extra.get("formats") or []:
+        _fmt_of.setdefault(_n5, _f5)
+    _num_col = Counter()
+    for (_s5, _r5, _c5), _cell5 in cells.items():
+        if not _cell5.get("error") and _cell5.get("type") != "TEXT":
+            _num_col[(_s5, _c5)] += 1
+    _sub5_nodes = set()
+    for _n5, _cell5 in cells.items():
+        if _cell5.get("formula") or _cell5.get("type") != "TEXT" or \
+                _cell5.get("error"):
+            continue
+        if not NUMBER_RE.match((_cell5.get("text") or "").strip()):
+            continue
+        if is_text_format(_fmt_of.get(_n5, "")) or \
+                _num_col[(_n5[0], _n5[2])] >= 3:
+            _sub5_nodes.add(_n5)
 
     _total = max(1, len(cells))
     def _prog(frac):
@@ -1233,7 +1332,8 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
             problems.append(("COLLEGAMENTO", where,
                              tr(lang, "kind_external_link"),
                              disp, node))
-        if not formula and cell["type"] == "TEXT" and NUMBER_RE.match(text.strip()):
+        if not formula and cell["type"] == "TEXT" and \
+                node not in _sub5_nodes and NUMBER_RE.match(text.strip()):
             problems.append(("SOSPETTO", where,
                              tr(lang, "kind_number_as_text"),
                              repr(text.strip()), node))
@@ -1833,17 +1933,92 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                              tr(lang, "detail_merged_in_data",
                                 text=(cell_m.get("text") or "")[:40]),
                              (sheet_m, r_m, c_m)))
-    # ---------- 44 sub 1 + sub 11: number formats ----------
-    # extra["formats"]: [(node, format_string)] numeric content cells
+    # ---------- 44 sub 1/2/3/4/5/10/11: number formats ----------
+    # extra["formats"]: [(node, format_string)] numeric content
+    # cells, plus numeric-looking text cells (sub 5).  Every
+    # heuristic here is column-context based with a dominant
+    # pattern and a minority offender, so a uniformly formatted
+    # column (all %, all $, all dates, all rounded amounts) is
+    # never flagged: only the cell that breaks its column.
+    # Field 1 Jan 2027 sheets 30/34: plain default cells may be
+    # missing from extra["formats"] entirely (NumberFormat key
+    # lookup fails / returns nothing for the default format), so
+    # the minority plain cell never entered the census.  Any
+    # numeric non-error, non-date cell without a format entry is
+    # plain "General" by definition.
+    _formats = list(extra.get("formats") or [])
+    _have_fmt = {n for n, _f in _formats}
+    for _n, _c in cells.items():
+        if _n not in _have_fmt and not _c.get("error") and \
+                not _c.get("is_date") and \
+                _c.get("type") in ("VALUE", "FORMULA") and \
+                isinstance(_c.get("value"), (int, float)) and \
+                not isinstance(_c.get("value"), bool):
+            _formats.append((_n, "General"))
     _fmt_by_col = {}
-    for node_f, fmt_f in extra.get("formats") or []:
-        _fmt_by_col.setdefault((node_f[0], node_f[2]), []).append((node_f, fmt_f))
-    for node_f, fmt_f in extra.get("formats") or []:
+    for node_f, fmt_f in _formats:
+        _fmt_by_col.setdefault((node_f[0], node_f[2]),
+                               []).append((node_f, fmt_f))
+
+    def _col_stats(colkey):
+        """Format census of one column (numeric cells only)."""
+        pct, cur, dates, plain, amounts = [], Counter(), [], [], []
+        exact, inexact = [], []
+        for n_c, f_c in _fmt_by_col.get(colkey, []):
+            cell_c = cells.get(n_c)
+            if cell_c is None or cell_c.get("error") or \
+                    cell_c.get("type") in ("TEXT", "EMPTY"):
+                continue
+            v_c = cell_c.get("value")
+            if not isinstance(v_c, (int, float)):
+                continue
+            if is_percent_format(f_c):
+                pct.append((n_c, v_c))
+            elif currency_of_format(f_c):
+                cur[currency_of_format(f_c)] += 1
+                amounts.append((n_c, v_c))
+            elif is_date_format(f_c):
+                dates.append((n_c, v_c))
+            elif not scientific_or_fraction_format(f_c) and \
+                    not is_text_format(f_c):
+                plain.append((n_c, f_c, v_c))
+                if decimals_shown(f_c) == 2:
+                    amounts.append((n_c, v_c))
+            d_c = decimals_shown(f_c)
+            if d_c is not None and not is_date_format(f_c):
+                if abs(v_c - round(v_c, d_c)) <= 1e-9:
+                    exact.append(n_c)
+                elif round(v_c, d_c) != 0:
+                    inexact.append(n_c)
+        return pct, cur, dates, plain, amounts, exact, inexact
+
+    _stats_cache = {}
+
+    def _stats(colkey):
+        if colkey not in _stats_cache:
+            _stats_cache[colkey] = _col_stats(colkey)
+        return _stats_cache[colkey]
+
+    import datetime as _dt
+    for node_f, fmt_f in _formats:
         cell_f = cells.get(node_f)
-        if cell_f is None or cell_f.get("error") or \
-                cell_f.get("type") in ("TEXT", "EMPTY"):
+        if cell_f is None or cell_f.get("error"):
             continue
-        hides = format_hides_value(fmt_f, cell_f.get("value"))
+        # --- 44 sub 5: number stored as text, skipped by sums ---
+        if node_f in _sub5_nodes:
+            problems.append(("SOSPETTO", where_of(node_f),
+                             tr(lang, "kind_number_text_format"),
+                             tr(lang, "detail_number_text_format",
+                                text=(cell_f.get("text") or "").strip()),
+                             node_f))
+            continue
+        if cell_f.get("type") in ("TEXT", "EMPTY"):
+            continue
+        value_f = cell_f.get("value")
+        if not isinstance(value_f, (int, float)) or \
+                isinstance(value_f, bool):
+            continue
+        hides = format_hides_value(fmt_f, value_f)
         if hides:
             # One finding per cell for a hiding format: if extraction
             # already reported this node invisible-by-format (;;; or
@@ -1881,6 +2056,122 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                                     fmt=fmt_f,
                                     text=(cell_f.get("text") or "")[:40]),
                                  node_f))
+            continue
+        pct, cur, dates, plain, amounts, exact, inexact = \
+            _stats((node_f[0], node_f[2]))
+        is_pct = is_percent_format(fmt_f)
+        cur_f = currency_of_format(fmt_f)
+        is_date_f = is_date_format(fmt_f)
+        # --- 44 sub 3: percent missing / doubled ---
+        if is_pct:
+            others_pct = [abs(v) for n, v in pct if n != node_f]
+            if abs(value_f) >= 5 and len(others_pct) >= 3 and \
+                    sum(1 for v in others_pct if v <= 2) >= \
+                    0.75 * len(others_pct):
+                problems.append(
+                    ("SOSPETTO", where_of(node_f),
+                     tr(lang, "kind_percent_suspect"),
+                     tr(lang, "detail_percent_double",
+                        shown=f"{value_f * 100:g}",
+                        meant=f"{value_f:g}"),
+                     node_f))
+                continue
+        elif not cur_f and not is_date_f and \
+                not is_text_format(fmt_f):
+            # plain fraction in a percent column: 0.22 among 22%
+            if 0 < abs(value_f) < 1 and len(pct) >= 3 and \
+                    len(plain) <= max(1, len(pct) // 3):
+                problems.append(
+                    ("SOSPETTO", where_of(node_f),
+                     tr(lang, "kind_percent_suspect"),
+                     tr(lang, "detail_percent_missing",
+                        value=f"{value_f:g}",
+                        shown=f"{value_f * 100:g}"),
+                     node_f))
+                continue
+        # --- 44 sub 10: mixed / missing currency ---
+        if cur and sum(cur.values()) >= 4:
+            dom_cur, dom_n = cur.most_common(1)[0]
+            if dom_n >= 3 and dom_n >= 0.6 * sum(cur.values()):
+                if cur_f and cur_f != dom_cur:
+                    problems.append(
+                        ("SOSPETTO", where_of(node_f),
+                         tr(lang, "kind_currency_mixed"),
+                         tr(lang, "detail_currency_mixed",
+                            cur=cur_f, dom=dom_cur),
+                         node_f))
+                    continue
+                if not cur_f and not is_pct and not is_date_f and \
+                        decimals_shown(fmt_f) == 2 and value_f != 0 and \
+                        len(plain) <= max(1, sum(cur.values()) // 3):
+                    problems.append(
+                        ("SOSPETTO", where_of(node_f),
+                         tr(lang, "kind_currency_mixed"),
+                         tr(lang, "detail_currency_missing",
+                            dom=dom_cur),
+                         node_f))
+                    continue
+        # --- 44 sub 4: date serial as number / amount as date ---
+        if not is_date_f and not is_pct and not cur_f and \
+                float(value_f).is_integer() and \
+                32874 <= value_f <= 73415 and len(dates) >= 3 and \
+                len(plain) <= max(1, len(dates) // 3):
+            day = _dt.date(1899, 12, 30) + _dt.timedelta(
+                days=int(value_f))
+            problems.append(
+                ("SOSPETTO", where_of(node_f),
+                 tr(lang, "kind_date_serial"),
+                 tr(lang, "detail_date_serial",
+                    value=f"{value_f:g}", day=day.isoformat()),
+                 node_f))
+            continue
+        if is_date_f and 32874 <= value_f <= 73415 and \
+                len(amounts) >= 4 and \
+                len(dates) <= max(1, len(amounts) // 3):
+            problems.append(
+                ("SOSPETTO", where_of(node_f),
+                 tr(lang, "kind_date_serial"),
+                 tr(lang, "detail_amount_as_date",
+                    text=(cell_f.get("text") or "")[:40],
+                    value=f"{value_f:g}"),
+                 node_f))
+            continue
+        # --- 44 sub 2: misleading display rounding ---
+        d_f = decimals_shown(fmt_f)
+        if d_f is not None and d_f <= 2 and not is_date_f:
+            shown_f = round(value_f, d_f)
+            diff_f = abs(value_f - shown_f)
+            if value_f != 0 and shown_f == 0 and diff_f > 1e-12:
+                # nonzero value displayed as 0 / 0,00 / 0%
+                problems.append(
+                    ("SOSPETTO", where_of(node_f),
+                     tr(lang, "kind_rounding_display"),
+                     tr(lang, "detail_rounding_zero",
+                        value=f"{value_f:g}"),
+                     node_f))
+            elif diff_f > 10 ** -(d_f + 1) and len(exact) >= 3 and \
+                    len(inexact) <= max(1, len(exact) // 3) and \
+                    node_f in inexact:
+                # exact-cents column, this cell alone carries
+                # hidden precision: displayed column will not
+                # add up to the displayed total
+                problems.append(
+                    ("SOSPETTO", where_of(node_f),
+                     tr(lang, "kind_rounding_display"),
+                     tr(lang, "detail_rounding_display",
+                        value=f"{value_f:g}",
+                        shown=f"{shown_f:.{d_f}f}"),
+                     node_f))
+
+    # sub 5 nodes extraction gave no format entry for (column rule
+    # only): still report them, generic finding was suppressed
+    _fmt_nodes = {n for n, _f in _formats}
+    for node_5 in sorted(_sub5_nodes - _fmt_nodes):
+        problems.append(("SOSPETTO", where_of(node_5),
+                         tr(lang, "kind_number_text_format"),
+                         tr(lang, "detail_number_text_format",
+                            text=(cells[node_5].get("text") or "").strip()),
+                         node_5))
 
     # ---------- Hidden inventory / formatting beyond the data ----------
     for sheet_i, inv in sorted((extra.get("hidden_inventory") or {}).items()):
@@ -2335,6 +2626,9 @@ _KIND_CATEGORY = {
     "kind_invisible_cell": "structure",
     "kind_merged_range": "structure", "kind_merged_in_data": "structure",
     "kind_format_hides": "structure", "kind_sci_fraction_amount": "data", "kind_invalid_data": "data",
+    "kind_percent_suspect": "data", "kind_currency_mixed": "data",
+    "kind_rounding_display": "data", "kind_number_text_format": "data",
+    "kind_date_serial": "data",
     "kind_unlocked_cells": "structure",
     "kind_unlocked_formulas": "structure",
     "kind_very_hidden": "structure",

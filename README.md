@@ -56,6 +56,12 @@ Errors grouped by root cause — one click takes you to the cell:
   sheets, invisible cells (hidden font, same-colour text, `;;;` format)
 - Conditional formatting: complementary rules, rules that can never
   apply or are shadowed by an earlier rule
+- Number-format traps in a column: a format that hides the value,
+  suspect percentages (22 shown as 2200%, or 0.22 without %), mixed
+  or missing currency, misleading display rounding, numbers stored
+  as text that sums skip, date serials shown as plain numbers (or
+  amounts shown as dates), merged cells inside data, and
+  scientific/fraction formats in amount columns
 - A **Performance** view: volatile cascades, repeated subexpressions,
   linear exact lookups on large ranges, inflated used areas
 
