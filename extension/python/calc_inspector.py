@@ -408,6 +408,8 @@ def _extract_gen(doc, only_sheet=None, progress=None):
              "cell_styles": [], "cell_visual": [],
              "format_locales": [],
              "col_widths": {}, "cell_font_heights": {},
+             "cell_fonts": [], "text_layout": {},
+             "row_heights": {}, "row_optimal": set(),
              "include_globals": include_globals}
     date_formats = {}
     try:
@@ -607,12 +609,15 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                 (text, value, error, merged, validation,
                  num_fmt, char_hidden, char_c, back_c,
                  transp, cell_style, table_border,
-                 char_height) = cell.getPropertyValues(
+                 char_height, char_font, text_wrapped,
+                 shrink_fit, hori_justify) = \
+                    cell.getPropertyValues(
                     ("String", "Value", "Error", "IsMerged",
                      "Validation", "NumberFormat", "CharHidden",
                      "CharColor", "CellBackColor",
                      "IsCellBackgroundTransparent", "CellStyle",
-                     "TableBorder", "CharHeight"))
+                     "TableBorder", "CharHeight", "CharFontName",
+                     "IsTextWrapped", "ShrinkToFit", "HoriJustify"))
             except Exception:
                 text, value, error = cell.String, cell.Value, cell.Error
                 try:
@@ -630,6 +635,8 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                 char_hidden, char_c, back_c, transp = \
                     False, -1, -1, True
                 cell_style, table_border, char_height = "", None, None
+                char_font, text_wrapped = None, None
+                shrink_fit, hori_justify = None, None
             if text is None:
                 try: text = cell.String
                 except Exception: text = ""
@@ -772,6 +779,37 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                         float(char_height)
             except Exception:
                 pass
+            # 45 sub 9: font family + size, same pass.  A failed
+            # or empty CharFontName simply leaves the cell out
+            # of the census (silent degradation).
+            try:
+                if char_font is None:
+                    char_font = cell.CharFontName
+                if char_font and char_height:
+                    extra["cell_fonts"].append(
+                        ((name, r, c),
+                         (str(char_font), float(char_height))))
+            except Exception:
+                pass
+            # 45 sub 8: text layout of text cells.  Only cells
+            # whose three properties were actually read enter
+            # text_layout, so a failed extraction silences the
+            # truncated-text check instead of guessing.
+            if (r, c) in text_pos or formula:
+                try:
+                    if text_wrapped is None:
+                        text_wrapped = bool(cell.IsTextWrapped)
+                    if shrink_fit is None:
+                        shrink_fit = bool(cell.ShrinkToFit)
+                    if hori_justify is None:
+                        hori_justify = cell.HoriJustify
+                    extra["text_layout"][(name, r, c)] = {
+                        "wrapped": bool(text_wrapped),
+                        "shrink": bool(shrink_fit),
+                        "justify": _enum_name(hori_justify),
+                    }
+                except Exception:
+                    pass
             # unlocked and invisible in the same pass (previously
             # a second full pass over all cells)
             if protected:
@@ -893,6 +931,16 @@ def _extract_gen(doc, only_sheet=None, progress=None):
                     if r % 500 == 0:
                         yield
                     row = sheet.Rows.getByIndex(r)
+                    # 45 sub 8: fixed row height / optimal flag,
+                    # same pass; failure leaves the row unknown
+                    # and the wrap check silent for it
+                    try:
+                        extra["row_heights"][(name, r)] = \
+                            int(row.Height)
+                        if getattr(row, "IsOptimalHeight", False):
+                            extra["row_optimal"].add((name, r))
+                    except Exception:
+                        pass
                     if not row.IsVisible:
                         hidden_rows.add(r)
                         if getattr(row, "IsFiltered", False):

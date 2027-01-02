@@ -505,6 +505,176 @@ def zero_pad_width(fmt):
     return len(m.group(1)) if m else 0
 
 
+_COND_SECTION_RE = re.compile(
+    r"^\s*\[\s*(>=|<=|<>|>|<|=)\s*(-?[\d]+(?:[.,][\d]+)?)\s*\]")
+
+
+def _cond_interval_of(op, lim):
+    """(lo, lo_closed, hi, hi_closed) for one format condition."""
+    inf = float("inf")
+    return {
+        ">": (lim, False, inf, True),
+        ">=": (lim, True, inf, True),
+        "<": (-inf, True, lim, False),
+        "<=": (-inf, True, lim, True),
+        "=": (lim, True, lim, True),
+        "<>": None,  # two rays: never proves shadowing alone
+    }[op]
+
+
+def _interval_covered(inner, outer):
+    """True when every value of inner is already caught by outer."""
+    if inner is None or outer is None:
+        return False
+    lo_ok = outer[0] < inner[0] or (
+        outer[0] == inner[0] and (outer[1] or not inner[1]))
+    hi_ok = outer[2] > inner[2] or (
+        outer[2] == inner[2] and (outer[3] or not inner[3]))
+    return lo_ok and hi_ok
+
+
+def _section_scaling(body):
+    """Trailing scaling separators of a numeric section body.
+
+    The scaling separator is the locale grouping separator
+    repeated right after the integer placeholders: #,##0,
+    shows thousands in en-US (1500000 -> 1,500), but the same
+    format reaches an Italian/German/Spanish LibreOffice as
+    #.##0. (trailing dot), #.##0.. millions, #.##0.,0
+    thousands with one decimal.  Field evidence 0.22.0:
+    FormatString was [>=1000000]#.##0.;#.##0 and a comma-only
+    check missed it.  A separator followed directly by
+    placeholders is grouping (#,##0) or decimals (#.##0,00),
+    never scaling.  Returns 0, 1 or 2.
+    """
+    m = re.search(
+        r"[0#?]([.,])(\1?)(?=(?:[.,][0#?]+)?(?:[^0#?.,]|$))",
+        body)
+    if not m:
+        return 0
+    return 2 if m.group(2) else 1
+
+
+def _estimated_text_width_100mm(text, height_pt):
+    """Rendered width estimate by character class (1/100 mm).
+
+    Digits are tabular (~0.56 em), narrow letters/spaces and
+    punctuation far less.  A flat 0.55 em per character
+    overestimated unit labels: "1.500 mila" at 11 pt in a
+    19.1 mm column was flagged ### while fully readable
+    (field 0.22.0); by class it estimates ~17.4 mm.
+    """
+    em = 0.0
+    for ch in text:
+        if ch in " iljtf.,:;|'":
+            em += 0.30
+        elif ch in "MW@%":
+            em += 0.85
+        elif ch.isdigit():
+            em += 0.56
+        elif ch.isupper():
+            em += 0.62
+        else:
+            em += 0.52
+    return em * height_pt * 0.3528 * 100
+
+
+def conditional_format_issue(fmt, value):
+    """45 sub 7: deterministic conditional-format trap.
+
+    Returns (issue, info) or None:
+    - ("scale", factor): the section applying to this value
+      scales it down (trailing commas) with no unit label in
+      the format saying so, so 1500000 reads as 1,500.
+    - ("hide", condition): a conditional section hides the
+      value for values matching its condition, but the current
+      value does not match yet (when it already matches, 44
+      sub 1 format-hides reports it: no duplicate here).
+    - ("never", condition): a conditional section can never
+      apply because an earlier section already catches every
+      value it would catch ([>100]...;[>200]...).
+    Colour-only conditional sections ([RED][>100]0) and
+    scaling with an explicit unit label ("k", "mila", ...)
+    are legitimate choices and never flagged.
+    """
+    if not fmt or isinstance(value, bool) or \
+            not isinstance(value, (int, float)) or value != value or \
+            value in (float("inf"), float("-inf")):
+        return None
+    if fmt.strip().lower() in ("general", "standard", "@"):
+        return None
+    if is_date_format(fmt) or is_percent_format(fmt):
+        return None
+    secs = _format_sections(fmt)
+    parsed = []
+    for sec in secs:
+        m = _COND_SECTION_RE.match(sec)
+        cond = None
+        if m:
+            try:
+                lim = float(m.group(2).replace(",", "."))
+            except ValueError:
+                lim = None
+            if lim is not None:
+                cond = (m.group(1), lim,
+                        f"[{m.group(1)}{m.group(2)}]")
+        body = _fmt_body(sec)
+        parsed.append((sec, cond, body))
+    if not any(cond for _s, cond, _b in parsed):
+        # unconditional scaling is a deliberate thousands/
+        # millions display, usually labelled in the header:
+        # only conditional sections are in scope here
+        return None
+
+    def _holds(cond):
+        op, lim, _txt = cond
+        return {">": value > lim, "<": value < lim,
+                ">=": value >= lim, "<=": value <= lim,
+                "=": value == lim, "<>": value != lim}[op]
+
+    def _hides(body):
+        return not re.search(r"[0#?@]", body)
+
+    # never-reachable conditional section (shadowed earlier)
+    earlier = []
+    for _sec, cond, _body in parsed:
+        if cond is None:
+            continue
+        interval = _cond_interval_of(cond[0], cond[1])
+        if interval is not None and any(
+                _interval_covered(interval, prev)
+                for prev in earlier):
+            return ("never", cond[2])
+        if interval is not None:
+            earlier.append(interval)
+    # section applying to the current value
+    chosen = None
+    for sec, cond, body in parsed:
+        if cond is not None and _holds(cond):
+            chosen = (sec, cond, body)
+            break
+    if chosen is None:
+        rest = [p for p in parsed if p[1] is None]
+        chosen = rest[-1] if rest else None
+    if chosen is not None:
+        sec, _cond, body = chosen
+        scaling = _section_scaling(body)
+        if scaling and abs(value) >= 1000 ** scaling:
+            # an explicit unit label makes the scaling honest
+            if not re.search(
+                    r'"[^"]*(k|mila|thousand|million|mio|tsd|'
+                    r'millier|miles|mil)[^"]*"', sec, re.IGNORECASE):
+                return ("scale", 1000 ** scaling)
+        if _hides(body):
+            return None  # already hidden: 44 sub 1 reports it
+    # a conditional section that will hide matching values,
+    # while the current value is still shown normally
+    for _sec, cond, body in parsed:
+        if cond is not None and _hides(body) and not _holds(cond):
+            return ("hide", cond[2])
+    return None
+
+
 @functools.lru_cache(maxsize=100000)
 def _strip_strings(formula):
     return re.sub(r'"[^"]*"', '""', formula)
@@ -2320,7 +2490,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                             text=(cells[node_5].get("text") or "").strip()),
                          node_5))
 
-    # ---------- 45 sub 1-6: display format consistency ----------
+    # ---------- 45 sub 1-9: display format consistency ----------
     # Same guardrails as 44: dominant column pattern (>=4 data
     # cells, >=60%), small minority (<= dominant/3), uniform or
     # balanced columns never flagged, headers/text do not vote
@@ -2377,6 +2547,40 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
             if key_e is not None:
                 out.append((node_e, key_e))
         return out
+
+    # sub 7: conditional format section that scales the value
+    # down, will hide matching values, or can never apply.
+    # Deterministic per cell (no column census needed); cells
+    # already flagged by 44 (format-hides above all) are
+    # skipped by _flag45, so a value already hidden gets the
+    # 44 sub 1 row only.
+    for node_e, fmt_e in _formats:
+        cell_e = cells.get(node_e)
+        if cell_e is None or cell_e.get("error") or \
+                cell_e.get("type") in ("TEXT", "EMPTY"):
+            continue
+        value_e = cell_e.get("value")
+        if not isinstance(value_e, (int, float)) or \
+                isinstance(value_e, bool):
+            continue
+        issue_e = conditional_format_issue(fmt_e, value_e)
+        if not issue_e:
+            continue
+        kind_e, info_e = issue_e
+        if kind_e == "scale":
+            _flag45("SOSPETTO", node_e, "kind_cond_format_scale",
+                    "detail_cond_format_scale",
+                    value=f"{value_e:g}",
+                    shown=f"{value_e / info_e:g}",
+                    factor=f"{info_e:g}", fmt=fmt_e)
+        elif kind_e == "hide":
+            _flag45("SOSPETTO", node_e, "kind_cond_format_hide",
+                    "detail_cond_format_hide",
+                    cond=info_e, fmt=fmt_e)
+        else:
+            _flag45("SOSPETTO", node_e, "kind_cond_format_never",
+                    "detail_cond_format_never",
+                    cond=info_e, fmt=fmt_e)
 
     # sub 1: leading zeros lost.  Only with probative context:
     # a column of text codes (00123) or zero-padded format
@@ -2506,14 +2710,14 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
     # {(sheet, col): width_1_100mm}.
     _weak_minority = _col_minority
 
-    _style_flagged = set()
+    _weak_flagged = set()
     for _dom, _minority in _weak_minority(
             [(n, str(v or "")) for n, v in
              (extra.get("cell_styles") or [])]):
         for node_w, style_w in _minority:
-            if node_w in _fmt_flagged:
+            if node_w in _fmt_flagged or node_w in _weak_flagged:
                 continue  # one formatting finding per cell
-            _style_flagged.add(node_w)
+            _weak_flagged.add(node_w)
             problems.append(
                 ("INFO", where_of(node_w),
                  tr(lang, "kind_style_inconsistent"),
@@ -2524,8 +2728,9 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
             [(n, tuple(v) if isinstance(v, (list, tuple)) else v)
              for n, v in (extra.get("cell_visual") or [])]):
         for node_w, _vis in _minority:
-            if node_w in _style_flagged or node_w in _fmt_flagged:
+            if node_w in _weak_flagged or node_w in _fmt_flagged:
                 continue  # same cell, one weak signal is enough
+            _weak_flagged.add(node_w)
             problems.append(
                 ("INFO", where_of(node_w),
                  tr(lang, "kind_border_bg_inconsistent"),
@@ -2548,18 +2753,66 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                            and not currency_of_format(f)]
     for _dom, _minority in _weak_minority(_locale_entries):
         for node_w, loc_w in _minority:
-            if node_w in _fmt_flagged:
+            if node_w in _fmt_flagged or node_w in _weak_flagged:
                 continue
+            _weak_flagged.add(node_w)
             problems.append(
                 ("INFO", where_of(node_w),
                  tr(lang, "kind_format_locale"),
                  tr(lang, "detail_format_locale",
                     loc=loc_w, dom=_dom),
                  node_w))
+    # 45 sub 9: font family/size minority in a numeric column.
+    # extra["cell_fonts"]: [(node, (font_name, height_pt))].
+    # Bold/italic/colour are semantic (totals, negatives) and
+    # never vote; only family and size do.  The column must be
+    # mostly numeric data, so a label column with a few numbers
+    # is never censused.  Dedup with style/border/locale above
+    # via _weak_flagged: one formatting finding per cell.
+    _font_entries = []
+    _col_data = Counter()
+    for _n9, _c9 in cells.items():
+        if _n9[1] > 0 and not _c9.get("error") and \
+                _c9.get("type") != "EMPTY":
+            _col_data[(_n9[0], _n9[2])] += 1
+    for node_w, font_w in (extra.get("cell_fonts") or []):
+        cell_w = cells.get(node_w)
+        if cell_w is None or cell_w.get("error") or node_w[1] == 0 or \
+                cell_w.get("type") not in ("VALUE", "FORMULA") or \
+                not isinstance(cell_w.get("value"), (int, float)) or \
+                isinstance(cell_w.get("value"), bool):
+            continue
+        try:
+            name_w, height_w = font_w
+            height_w = float(height_w)
+        except Exception:
+            continue
+        name_w = str(name_w or "").strip()
+        if not name_w or not height_w:
+            continue
+        _font_entries.append(
+            (node_w, (name_w, round(height_w * 2) / 2)))
+    _font_by_col = Counter((n[0], n[2]) for n, _k in _font_entries)
+    _font_entries = [
+        (n, k) for n, k in _font_entries
+        if _font_by_col[(n[0], n[2])] >=
+        0.6 * max(1, _col_data[(n[0], n[2])])]
+    for _dom, _minority in _weak_minority(_font_entries):
+        for node_w, font_w in _minority:
+            if node_w in _fmt_flagged or node_w in _weak_flagged:
+                continue
+            _weak_flagged.add(node_w)
+            problems.append(
+                ("INFO", where_of(node_w),
+                 tr(lang, "kind_font_inconsistent"),
+                 tr(lang, "detail_font_inconsistent",
+                    font=font_w[0], size=f"{font_w[1]:g}",
+                    dom_font=_dom[0], dom_size=f"{_dom[1]:g}"),
+                 node_w))
     # sub 7: column too narrow, value shown as ###.  Calc gives
     # the formatted text, not the ### glyphs, so estimate the
-    # rendered width: ~0.55 em per character at the cell font
-    # height (extra["col_widths"] in 1/100 mm, font height in
+    # rendered width by character class at the cell font height
+    # (extra["col_widths"] in 1/100 mm, font height in
     # extra["cell_font_heights"] pt, default 11).  Only numeric
     # / date cells: text spills into empty neighbours instead.
     _widths = extra.get("col_widths") or {}
@@ -2575,7 +2828,7 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
             if not text_w:
                 continue
             height_w = _heights.get(node_w) or 11
-            est_w = len(text_w) * 0.55 * height_w * 0.3528 * 100
+            est_w = _estimated_text_width_100mm(text_w, height_w)
             if text_w.startswith("###") or est_w > width_w * 1.05:
                 _narrow_by_col.setdefault(
                     (node_w[0], node_w[2]), []).append(node_w)
@@ -2590,6 +2843,97 @@ def _analyse(cells, named, hidden, extra, lang, progress=None):
                  nodes_w[0], None,
                  [(sheet_w, nodes_w[0][1], col_w,
                    nodes_w[-1][1], col_w)]))
+
+    # ---------- 45 sub 8: truncated text ----------
+    # extra["text_layout"]: {node: {"wrapped", "shrink",
+    # "justify"}}; extra["row_heights"]: {(sheet, row):
+    # height_1_100mm}; extra["row_optimal"]: {(sheet, row)}.
+    # Any missing piece (extraction failure, unknown width or
+    # height) silences the check for that cell: it must never
+    # guess.  Non-wrapped text is flagged only with strong
+    # evidence: long text, estimated width well over the
+    # column, neighbour occupied so it cannot spill, no wrap,
+    # no shrink-to-fit, not merged.  Wrapped text is flagged
+    # only when the fixed row height clearly cannot hold the
+    # estimated lines.
+    _layout = extra.get("text_layout") or {}
+    _row_heights = extra.get("row_heights") or {}
+    _row_optimal = extra.get("row_optimal") or set()
+    if _layout and _widths:
+        _reported_nodes = {p[4] for p in problems if len(p) > 4}
+
+        def _occupied(node_t):
+            cell_t = cells.get(node_t)
+            return cell_t is not None and bool(
+                cell_t.get("merged") or cell_t.get("formula") or
+                (cell_t.get("text") or "").strip() or
+                cell_t.get("type") in ("VALUE", "FORMULA"))
+
+        for node_t in sorted(_layout):
+            cell_t = cells.get(node_t)
+            if cell_t is None or cell_t.get("error") or \
+                    node_t[1] == 0 or node_t in _reported_nodes or \
+                    cell_t.get("merged") or \
+                    cell_t.get("type") not in ("TEXT", "FORMULA"):
+                continue
+            text_t = (cell_t.get("text") or "").strip()
+            if len(text_t) < 12 or text_t.startswith("###"):
+                continue
+            lay_t = _layout.get(node_t) or {}
+            if lay_t.get("shrink"):
+                continue
+            justify_t = str(lay_t.get("justify") or "").upper()
+            if justify_t in ("BLOCK", "REPEAT", "JUSTIFY"):
+                continue
+            width_t = _widths.get((node_t[0], node_t[2]))
+            if not width_t:
+                continue
+            height_t = _heights.get(node_t) or 11
+            est_t = max(
+                _estimated_text_width_100mm(part, height_t)
+                for part in text_t.split("\n"))
+            if lay_t.get("wrapped"):
+                lines_t = max(
+                    text_t.count("\n") + 1,
+                    -(-int(est_t) // int(width_t)))
+                row_h = _row_heights.get((node_t[0], node_t[1]))
+                if lines_t < 2 or not row_h or \
+                        (node_t[0], node_t[1]) in _row_optimal:
+                    continue
+                needed_t = lines_t * height_t * 0.3528 * 100 * 1.25
+                if row_h >= needed_t * 0.82:
+                    continue
+                problems.append(
+                    ("INFO", where_of(node_t),
+                     tr(lang, "kind_text_truncated"),
+                     tr(lang, "detail_text_truncated_wrap",
+                        text=text_t[:40], lines=lines_t),
+                     node_t))
+                _reported_nodes.add(node_t)
+                continue
+            # not wrapped: neighbour must block the spill
+            if justify_t == "RIGHT":
+                blocked = node_t[2] > 0 and _occupied(
+                    (node_t[0], node_t[1], node_t[2] - 1))
+            elif justify_t == "CENTER":
+                blocked = _occupied(
+                    (node_t[0], node_t[1], node_t[2] + 1)) or \
+                    (node_t[2] > 0 and _occupied(
+                        (node_t[0], node_t[1], node_t[2] - 1)))
+            else:
+                blocked = _occupied(
+                    (node_t[0], node_t[1], node_t[2] + 1))
+            if not blocked:
+                continue
+            if est_t <= width_t * 1.15 or est_t - width_t <= 800:
+                continue
+            problems.append(
+                ("SOSPETTO", where_of(node_t),
+                 tr(lang, "kind_text_truncated"),
+                 tr(lang, "detail_text_truncated",
+                    text=text_t[:40], col=col_name(node_t[2])),
+                 node_t))
+            _reported_nodes.add(node_t)
 
     # ---------- Hidden inventory / formatting beyond the data ----------
     for sheet_i, inv in sorted((extra.get("hidden_inventory") or {}).items()):
@@ -3055,6 +3399,11 @@ _KIND_CATEGORY = {
     "kind_time_style": "data", "kind_grouping_missing": "data",
     "kind_negative_style": "data",
     "kind_decimals_inconsistent": "data",
+    "kind_cond_format_scale": "data",
+    "kind_cond_format_hide": "data",
+    "kind_cond_format_never": "data",
+    "kind_text_truncated": "structure",
+    "kind_font_inconsistent": "structure",
     "kind_unlocked_cells": "structure",
     "kind_unlocked_formulas": "structure",
     "kind_very_hidden": "structure",

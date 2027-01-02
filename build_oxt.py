@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Package extension/ into calc-inspector-0.21.2.oxt (zip)."""
+"""Package extension/ into calc-inspector-0.22.1.oxt (zip)."""
 import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).parent
 SRC = HERE / "extension"
-OUT = HERE / "calc-inspector-0.21.2.oxt"
+OUT = HERE / "calc-inspector-0.22.1.oxt"
 FILES = [
     "META-INF/manifest.xml",
     "description.xml",

@@ -209,8 +209,8 @@ check("deferred repaint scheduled",
       and "AsyncCallback" in src)
 
 # i18n parity + categories
-check("i18n parity 274", len({len(v) for v in STRINGS.values()}) == 1
-      and len(STRINGS["it"]) == 274,
+check("i18n parity 285", len({len(v) for v in STRINGS.values()}) == 1
+      and len(STRINGS["it"]) == 285,
       str({k: len(v) for k, v in STRINGS.items()}))
 for lang in STRINGS:
     for key in ("kind_leading_zeros", "kind_year_two_digits",
