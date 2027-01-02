@@ -98,8 +98,8 @@ check("43 sheet23 no format-hides", tr("it","kind_format_hides") not in kinds(p)
 # i18n parity + categories 5 langs
 check("i18n parity", len({len(v) for v in STRINGS.values()})==1, str({k:len(v) for k,v in STRINGS.items()}))
 for lang in STRINGS:
-    for key,cat in (("kind_merged_in_data","structure"),("kind_format_hides","structure"),
-                    ("kind_sci_fraction_amount","data")):
+    for key,cat in (("kind_merged_in_data","structure"),("kind_format_hides","formatting"),
+                    ("kind_sci_fraction_amount","formatting")):
         check(f"cat {lang} {key}", ic._category_for(tr(lang,key),lang)==cat)
 
 # field fix2: cause row actionable, non-error link row visible, real LO format strings

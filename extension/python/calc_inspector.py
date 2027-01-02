@@ -1683,8 +1683,9 @@ class _Dialog:
             listener = _Listener(self, command)
             self.listeners.append(listener)
             self.dialog.getControl(name).addActionListener(listener)
-        self.categories = ["condformat", "names", "links",
-                           "formulas", "data", "structure", "other"]
+        self.categories = ["errors", "formulas", "data", "formatting",
+                           "condformat", "names", "links", "structure",
+                           "performance"]
         self.category_set = set()
         cat_listener = _Listener(self, "category")
         self.listeners.append(cat_listener)

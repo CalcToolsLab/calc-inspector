@@ -217,15 +217,15 @@ check("extraction new props",
       and '"row_heights"' in src)
 
 # i18n parity + categories
-check("i18n parity 285", len({len(v) for v in STRINGS.values()}) == 1
-      and len(STRINGS["it"]) == 285,
+check("i18n parity 287", len({len(v) for v in STRINGS.values()}) == 1
+      and len(STRINGS["it"]) == 287,
       str({k: len(v) for k, v in STRINGS.items()}))
 for lang in STRINGS:
-    for key, cat in (("kind_cond_format_scale", "data"),
-                     ("kind_cond_format_hide", "data"),
-                     ("kind_cond_format_never", "data"),
-                     ("kind_text_truncated", "structure"),
-                     ("kind_font_inconsistent", "structure")):
+    for key, cat in (("kind_cond_format_scale", "condformat"),
+                     ("kind_cond_format_hide", "condformat"),
+                     ("kind_cond_format_never", "condformat"),
+                     ("kind_text_truncated", "formatting"),
+                     ("kind_font_inconsistent", "formatting")):
         check(f"cat {lang} {key}",
               core._category_for(STRINGS[lang][key], lang) == cat)
 # test sheets 45-47 separate per fix (repo root only)

@@ -116,7 +116,7 @@ for lang in STRINGS:
                 "kind_column_narrow"):
         check(f"cat {lang} {key}",
               core._category_for(STRINGS[lang][key], lang)
-              == "structure")
+              == "formatting")
 # extraction wiring
 src = open(os.path.join(HERE, "extension", "python",
                         "calc_inspector.py"), encoding="utf-8").read()

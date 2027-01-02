@@ -3367,46 +3367,62 @@ def _action_for(kind, lang):
     return None
 
 
-CATEGORIES = ("condformat", "names", "links", "formulas", "data",
-              "structure", "other")
+CATEGORIES = ("errors", "formulas", "data", "formatting",
+              "condformat", "names", "links", "structure",
+              "performance")
 
-# Category by finding-kind key, so the category filter works in
-# every language (matching translated substrings only covered it/en
-# and sent fr/es/de findings to "formulas").
+# Every finding kind is assigned explicitly (point 46): no silent
+# fallback, a missing kind must fail the coverage test instead of
+# landing under "formulas". Performance rows are not kinds; they
+# carry category "performance" directly.
 _KIND_CATEGORY = {
+    # errors (2)
+    "kind_broken_ref_formula": "errors", "kind_error_value": "errors",
+    # formulas (20)
+    "kind_approx_lookup": "formulas", "kind_constant_in_block": "formulas",
+    "kind_division_empty_zero": "formulas", "kind_double_count": "formulas",
+    "kind_empty_cell_ref": "formulas", "kind_fragile_cmp": "formulas",
+    "kind_inconsistent_formula": "formulas", "kind_index_out_of_range": "formulas",
+    "kind_magic_number": "formulas", "kind_masked_error": "formulas",
+    "kind_mixed_refs": "formulas", "kind_nested_if": "formulas",
+    "kind_no_ref_formula": "formulas", "kind_self_include": "formulas",
+    "kind_size_mismatch": "formulas", "kind_spill_doubt": "formulas",
+    "kind_sum_excludes": "formulas", "kind_very_long_formula": "formulas",
+    "kind_volatile_fn": "formulas", "kind_whole_column": "formulas",
+    # data (6)
     "kind_anomalous_date": "data", "kind_date_as_text": "data",
-    "kind_dup_key": "data", "kind_number_as_text": "data",
-    "kind_outlier": "data",
-    "kind_external_link": "links",
+    "kind_dup_key": "data", "kind_invalid_data": "data",
+    "kind_number_as_text": "data", "kind_outlier": "data",
+    # formatting (21)
+    "kind_border_bg_inconsistent": "formatting", "kind_column_narrow": "formatting",
+    "kind_currency_mixed": "formatting", "kind_date_serial": "formatting",
+    "kind_decimals_inconsistent": "formatting", "kind_font_inconsistent": "formatting",
+    "kind_format_hides": "formatting", "kind_format_locale": "formatting",
+    "kind_formatting_beyond": "formatting", "kind_grouping_missing": "formatting",
+    "kind_invisible_cell": "formatting", "kind_leading_zeros": "formatting",
+    "kind_negative_style": "formatting", "kind_number_text_format": "formatting",
+    "kind_percent_suspect": "formatting", "kind_rounding_display": "formatting",
+    "kind_sci_fraction_amount": "formatting", "kind_style_inconsistent": "formatting",
+    "kind_text_truncated": "formatting", "kind_time_style": "formatting",
+    "kind_year_two_digits": "formatting",
+    # condformat (12)
+    "kind_broken_ref_in": "condformat", "kind_cond_complementary": "condformat",
+    "kind_cond_complementary_same": "condformat", "kind_cond_empty": "condformat",
+    "kind_cond_format_hide": "condformat", "kind_cond_format_never": "condformat",
+    "kind_cond_format_scale": "condformat", "kind_cond_huge": "condformat",
+    "kind_cond_never_true": "condformat", "kind_cond_overlap": "condformat",
+    "kind_cond_priority": "condformat", "kind_cond_shadowed": "condformat",
+    # names (5)
     "kind_local_shadows": "names", "kind_named_broken": "names",
     "kind_named_empty": "names", "kind_named_external": "names",
     "kind_named_unused": "names",
-    "kind_formatting_beyond": "structure",
-    "kind_hidden_inventory": "structure",
-    "kind_hidden_range": "structure",
-    "kind_hidden_sheet_dep": "structure",
-    "kind_invisible_cell": "structure",
-    "kind_merged_range": "structure", "kind_merged_in_data": "structure",
-    "kind_format_hides": "structure", "kind_sci_fraction_amount": "data", "kind_invalid_data": "data",
-    "kind_percent_suspect": "data", "kind_currency_mixed": "data",
-    "kind_rounding_display": "data", "kind_number_text_format": "data",
-    "kind_date_serial": "data",
-    "kind_style_inconsistent": "structure",
-    "kind_border_bg_inconsistent": "structure",
-    "kind_format_locale": "structure",
-    "kind_column_narrow": "structure",
-    "kind_leading_zeros": "data", "kind_year_two_digits": "data",
-    "kind_time_style": "data", "kind_grouping_missing": "data",
-    "kind_negative_style": "data",
-    "kind_decimals_inconsistent": "data",
-    "kind_cond_format_scale": "data",
-    "kind_cond_format_hide": "data",
-    "kind_cond_format_never": "data",
-    "kind_text_truncated": "structure",
-    "kind_font_inconsistent": "structure",
-    "kind_unlocked_cells": "structure",
-    "kind_unlocked_formulas": "structure",
-    "kind_very_hidden": "structure",
+    # links (1)
+    "kind_external_link": "links",
+    # structure (8)
+    "kind_hidden_inventory": "structure", "kind_hidden_range": "structure",
+    "kind_hidden_sheet_dep": "structure", "kind_merged_in_data": "structure",
+    "kind_merged_range": "structure", "kind_unlocked_cells": "structure",
+    "kind_unlocked_formulas": "structure", "kind_very_hidden": "structure",
 }
 
 
@@ -3433,7 +3449,10 @@ def _category_for(kind, lang):
         return "condformat"
     if action == "names":
         return "names"
-    return _KIND_CATEGORY.get(_kind_key(kind, lang), "formulas")
+    key = _kind_key(kind, lang)
+    # coverage test asserts every kind is in the map; an unknown
+    # kind at runtime is itself an error, never filed as formulas
+    return _KIND_CATEGORY.get(key, "errors")
 
 def grouped_report(cells, named, hidden, extra=None, lang="it",
                    progress=None):
@@ -3557,7 +3576,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
         lines.append({"cat": "ERRORE", "node": comp[0], "section": "",
                       "kind": tr(lang, "kind_error_value"),
                       "where": " <-> ".join(where_of(n) for n in comp),
-                      "category": "links" if _ext else "formulas",
+                      "category": "errors",
                       "action": "links" if _ext else None,
                       "text": f"[{label}] " + " <-> ".join(describe(n) for n in comp)})
         for steps, n in _children.get(i, []):
@@ -3565,7 +3584,7 @@ def grouped_report(cells, named, hidden, extra=None, lang="it",
             lines.append({"cat": "ERRORE", "node": n, "section": "",
                           "kind": tr(lang, "kind_error_value"),
                           "where": f"→ {where_of(n)}",
-                          "category": "links" if _ext_n else "formulas",
+                          "category": "errors",
                           "action": "links" if _ext_n else None,
                           "text": f"{indent}↳ {tr(lang, 'propagated')} ({steps} "
                                   f"{tr(lang, 'step' if steps == 1 else 'steps')}): "
@@ -3768,7 +3787,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                 n = downstream(node)
                 if n:
                     found = True
-                    lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": node, "section": "",
+                    lines.append({"cat": "PRESTAZIONI", "category": "performance", "node": node, "section": "",
                                   "text": f"{where_of(node)} — " + tr(
                                       lang, "perf_volatile",
                                       fn=fn_name(fn, lang), n=n)})
@@ -3794,7 +3813,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
             _shown_r = ", ".join(where_of(n) for n in _nodes_r[:12])
             if len(_nodes_r) > 12:
                 _shown_r += tr(lang, "and_more", n=len(_nodes_r) - 12)
-            lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": expr_node[expr],
+            lines.append({"cat": "PRESTAZIONI", "category": "performance", "node": expr_node[expr],
                           "cells": _nodes_r,
                           "section": "",
                           "text": f"{where_of(expr_node[expr])} — " + tr(
@@ -3817,7 +3836,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
         if n >= 20:
             found = True
             rng = f"{s}.{col_name(c1)}{r1+1}:{col_name(c2)}{r2+1}"
-            lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": (s, r1, c1), "section": "",
+            lines.append({"cat": "PRESTAZIONI", "category": "performance", "node": (s, r1, c1), "section": "",
                           "text": tr(lang, "perf_range_repeated", rng=rng, n=n)})
     _prog(0.72)
     # linear exact lookups on large ranges
@@ -3848,7 +3867,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
     for (fn, rng_arg, span), (n, node) in sorted(
             linear.items(), key=lambda kv: -kv[1][0]):
         found = True
-        lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": node, "section": "",
+        lines.append({"cat": "PRESTAZIONI", "category": "performance", "node": node, "section": "",
                       "text": f"{where_of(node)} — " + tr(
                           lang, "perf_linear_lookup",
                           fn=fn_name(fn, lang), n=n, rows=span)})
@@ -3874,7 +3893,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                 ent[0] += 1
     for (conds, rows_sp), (n, node) in sorted(sump.items()):
         found = True
-        lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": node, "section": "",
+        lines.append({"cat": "PRESTAZIONI", "category": "performance", "node": node, "section": "",
                       "text": f"{where_of(node)} — " + tr(
                           lang, "perf_sumproduct",
                           fn=fn_name("SUMPRODUCT", lang), conds=conds,
@@ -3889,7 +3908,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                                cells[node]["formula"]))]
     if len(ext_nodes) >= 10:
         found = True
-        lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": ext_nodes[0],
+        lines.append({"cat": "PRESTAZIONI", "category": "performance", "node": ext_nodes[0],
                       "section": "",
                       "text": f"{where_of(ext_nodes[0])} — " + tr(
                           lang, "perf_external_many", n=len(ext_nodes))})
@@ -3911,7 +3930,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
             far_r, far_c = max(pts, key=lambda p: abs(p[0] - med_r)
                                + abs(p[1] - med_c))
             node = (s, far_r, far_c)
-            lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": node,
+            lines.append({"cat": "PRESTAZIONI", "category": "performance", "node": node,
                           "section": "",
                           "text": f"{where_of(node)} — " + tr(
                               lang, "perf_used_area", sheet=s,
@@ -3941,7 +3960,10 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                             ranges=", ".join(parts))
             if select_ranges:
                 detail += " — " + tr(lang, "fmt_select_hint")
-            lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": first,
+            # point 46 field fix: stays on the Performance tab
+            # but the category filter is Formatting, where the
+            # user looks for direct formatting
+            lines.append({"cat": "PRESTAZIONI", "category": "formatting", "node": first,
                           "section": "",
                           # point 39: click selects every empty
                           # formatted cell, user presses Ctrl+M;
@@ -3953,7 +3975,7 @@ def performance_report(cells, named, hidden, extra=None, lang="it",
                               sheet=s) + detail})
     if whole:
         found = True
-        lines.append({"cat": "PRESTAZIONI", "category": "formulas", "node": whole_node, "section": "",
+        lines.append({"cat": "PRESTAZIONI", "category": "performance", "node": whole_node, "section": "",
                       "text": f"{where_of(whole_node)} — " + tr(
                           lang, "perf_whole_column", n=whole)})
     if not found:

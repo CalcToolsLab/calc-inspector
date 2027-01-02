@@ -144,7 +144,7 @@ for lang in STRINGS:
                 "kind_rounding_display", "kind_number_text_format",
                 "kind_date_serial"):
         check(f"cat {lang} {key}",
-              core._category_for(STRINGS[lang][key], lang) == "data")
+              core._category_for(STRINGS[lang][key], lang) == "formatting")
         check(f"i18n {lang} {key}", bool(STRINGS[lang].get(key)))
 
 # extraction includes numeric-looking text cells (sub 5)

@@ -209,15 +209,15 @@ check("deferred repaint scheduled",
       and "AsyncCallback" in src)
 
 # i18n parity + categories
-check("i18n parity 285", len({len(v) for v in STRINGS.values()}) == 1
-      and len(STRINGS["it"]) == 285,
+check("i18n parity 287", len({len(v) for v in STRINGS.values()}) == 1
+      and len(STRINGS["it"]) == 287,
       str({k: len(v) for k, v in STRINGS.items()}))
 for lang in STRINGS:
     for key in ("kind_leading_zeros", "kind_year_two_digits",
                 "kind_time_style", "kind_grouping_missing",
                 "kind_negative_style", "kind_decimals_inconsistent"):
         check(f"cat {lang} {key}",
-              core._category_for(STRINGS[lang][key], lang) == "data")
+              core._category_for(STRINGS[lang][key], lang) == "formatting")
 # test sheets 39-44 separate per fix (repo root only)
 ods = os.path.join(HERE, "file-test-readme.ods")
 if os.path.exists(ods):
